@@ -9,7 +9,9 @@ import (
 	"crypto/sha512"
 	"encoding/binary"
 	"errors"
+	"fmt"
 	"io"
+	"log/slog"
 	"os"
 	"strings"
 	"syscall"
@@ -136,6 +138,7 @@ func (s *session) process(frame []byte) ([]byte, error) {
 			reply, err = s.dispatch(&h, msg, &lastID)
 		}
 		h.Status = status(err)
+		slog.Debug("SMB response", "command", h.Command, "dialect", s.dialect, "status", fmt.Sprintf("%08x", h.Status))
 		if err != nil && len(reply) == 0 {
 			reply = (&wire.ErrorResponse{}).Append(header())
 		}

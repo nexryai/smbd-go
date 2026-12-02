@@ -10,6 +10,7 @@ import (
 	"fmt"
 	"io"
 	"log"
+	"log/slog"
 	"net"
 	"os"
 	"os/user"
@@ -39,7 +40,11 @@ func main() {
 	dir := flag.String("dir", "", "directory to share")
 	share := flag.String("share", "files", "share name")
 	configPath := flag.String("config", "", "YAML config (default: ~/.config/smbd.yaml)")
+	debug := flag.Bool("debug", false, "log SMB command IDs and response statuses")
 	flag.Parse()
+	if *debug {
+		slog.SetLogLoggerLevel(slog.LevelDebug)
+	}
 	if os.Getuid() == 0 || os.Geteuid() == 0 {
 		log.Fatal("run as the share owner, not root")
 	}

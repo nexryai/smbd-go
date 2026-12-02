@@ -65,4 +65,4 @@ Development used a clone of the upstream Linux repository at [v6.12 (`adc218676e
 
 ## Tests
 
-Run `CGO_ENABLED=0 go test ./...`. The [native client workflow](.github/workflows/smb.yml) mounts the test share with Linux CIFS, macOS `mount_smbfs`, and Windows `New-SmbMapping` and checks file contents from both sides. The Windows job runs the daemon in WSL and uses the Windows SMB client. The Linux job also checks that `smbclient` discovers both configured shares.
+Run `CGO_ENABLED=0 go test ./...`. The [native client workflow](.github/workflows/smb.yml) mounts the test share with Linux CIFS, macOS `mount_smbfs`, and Windows `net use` and checks file contents from both sides. The Windows job runs the daemon in WSL and uses the Windows SMB client. The Linux job also checks that `smbclient` discovers both configured shares.

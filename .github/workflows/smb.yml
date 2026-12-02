@@ -114,7 +114,7 @@ jobs:
             $ip = ((wsl -u smbtest -- hostname -I).Trim() -split '\s+')[0]
             if ($ip -notmatch '^\d+\.\d+\.\d+\.\d+$') { throw "Expected a WSL IPv4 address, got '$ip'" }
             $stage = 'WSL daemon startup'
-            $server = Start-Process wsl.exe -ArgumentList "-u smbtest -- env SMBD_PASSWORD=$password /home/smbtest/smbd -dir /home/smbtest/share -listen ${ip}:445" -PassThru -NoNewWindow -RedirectStandardError $log
+            $server = Start-Process wsl.exe -ArgumentList "-u smbtest -- env SMBD_PASSWORD=$password /home/smbtest/smbd -debug -dir /home/smbtest/share -listen ${ip}:445" -PassThru -NoNewWindow -RedirectStandardError $log
             $ready = $false
             for ($i = 0; $i -lt 30; $i++) {
               $tcp = [Net.Sockets.TcpClient]::new()
@@ -126,8 +126,9 @@ jobs:
               finally { $tcp.Dispose() }
             }
             if (-not $ready) { throw 'Windows could not reach the WSL daemon on TCP 445' }
-            $stage = 'New-SmbMapping'
-            New-SmbMapping -LocalPath S: -RemotePath "\\$ip\files" -UserName smbtest -Password $password -Persistent $false
+            $stage = 'net use'
+            $mapping = net.exe use S: "\\$ip\files" $password /user:GOSMBD\smbtest /persistent:no 2>&1
+            if ($LASTEXITCODE) { throw ($mapping -join ' ') }
             try {
               $stage = 'Windows SMB file operations'
               if (-not (Get-SmbConnection | Where-Object { $_.ShareName -eq 'files' -and $_.Dialect -like '3.*' })) { throw 'Expected an SMB3 session' }
@@ -141,9 +142,12 @@ jobs:
               Remove-Item S:\sub
               wsl -u smbtest -- test ! -e /home/smbtest/share/sub
               if ($LASTEXITCODE) { throw 'Backing directory still exists' }
-            } finally { Remove-SmbMapping -LocalPath S: -Force }
+            } finally { net.exe use S: /delete /y }
           } catch {
             Write-Output "::error::${stage}: $($_.Exception.Message)"
+            if (Test-Path $log) {
+              Get-Content $log -Tail 20 | ForEach-Object { Write-Output "::notice::$_" }
+            }
             throw
           } finally {
             if (Test-Path $log) { Get-Content $log }
