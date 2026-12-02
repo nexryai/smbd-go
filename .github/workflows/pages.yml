@@ -374,11 +374,11 @@ jobs:
           gpg --batch --armor --export "$fingerprint" > public/smbd-go-archive-keyring.asc
           printf '%s\n' "$fingerprint" > public/smbd-go-archive-keyring.fingerprint
           printf '%s\n' "$VERSION" > public/package-version.txt
-          mkdir -p public/apt/pool/main/g/smbd-go public/dnf public/gentoo public/pacman
+          mkdir -p public/apt/pool/main/s/smbd-go public/dnf public/gentoo public/pacman
           for arch in amd64 arm64; do
             case "$arch" in amd64) linux_arch=x86_64 ;; arm64) linux_arch=aarch64 ;; esac
             repo="artifacts/packages-$arch"
-            cp "$repo/apt/"*.deb public/apt/pool/main/g/smbd-go/
+            cp "$repo/apt/"*.deb public/apt/pool/main/s/smbd-go/
             mkdir -p "public/dnf/$linux_arch" "public/pacman/$linux_arch"
             cp "$repo/dnf/$linux_arch/"*.rpm "public/dnf/$linux_arch/"
             for pkg in "$repo"/pacman/*.pkg.tar.zst; do
@@ -466,6 +466,17 @@ jobs:
             done
           done
           echo "::notice::Build Gentoo binhost and overlay"
+          for arch in amd64 arm64; do
+            src=$(find "artifacts/packages-$arch/gentoo" -type f -name '*.gpkg.tar' | head -1)
+            if [ -z "$src" ]; then
+              echo "::error::No GPKG found for $arch"
+              find "artifacts/packages-$arch/gentoo" -type f | head -20
+              exit 1
+            fi
+            echo "::notice::Use GPKG $arch: $src"
+            mkdir -p "public/gentoo/$arch/net-fs/smbd-go"
+            cp "$src" "public/gentoo/$arch/net-fs/smbd-go/$(basename "$src")"
+          done
           gentoo=artifacts/packages-amd64/gentoo
           cp -r "$gentoo/distfiles" public/gentoo/
           tar -czf public/gentoo/smbd-go-overlay.tar.gz -C "$gentoo/overlay" .
