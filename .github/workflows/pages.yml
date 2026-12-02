@@ -308,7 +308,6 @@ jobs:
               fi
               echo "::notice::make.conf BINPKG_FORMAT: $(grep '^BINPKG_FORMAT=' /etc/portage/make.conf || true)"
               echo "::notice::Portage BINPKG_FORMAT: $(emerge --info | grep '^BINPKG_FORMAT=' || true)"
-              python3 -c 'import portage; print("::notice::settings BINPKG_FORMAT=" + repr(portage.settings.get("BINPKG_FORMAT")))'
               ebuild "/build/overlay/net-fs/smbd-go/smbd-go-$VERSION.ebuild" manifest
               BINPKG_FORMAT=gpkg emerge --oneshot --buildpkgonly "=net-fs/smbd-go-$VERSION" </dev/null
               echo "::notice::binhost after buildpkgonly"
