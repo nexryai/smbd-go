@@ -176,16 +176,23 @@ jobs:
             --define "_buildrootdir $PWD/work/buildroot-rpm" "$rpmroot/go-smbd.spec"
           test "$(rpm -qp --qf '%{ARCH}' out/dnf/$LINUX_ARCH/*.rpm)" = "$LINUX_ARCH"
           rpm -qpl out/dnf/$LINUX_ARCH/*.rpm | grep -Fx /usr/bin/go-smbd
-      - name: Build pacman package
+      - name: Build pacman packages
+        if: matrix.goarch == 'amd64'
         run: |
           set -euo pipefail
-          cp work/go-smbd LICENSE NOTICE work/arch/
-          cat > work/arch/PKGBUILD <<EOF
+          for pair in amd64:x86_64 arm64:aarch64; do
+            goarch=${pair%%:*}
+            arch=${pair##*:}
+            dir="work/arch-$arch"
+            mkdir -p "$dir"
+            cp "work/go-smbd-$VERSION/$goarch/go-smbd" "$dir/go-smbd"
+            cp LICENSE NOTICE "$dir/"
+            cat > "$dir/PKGBUILD" <<EOF
           pkgname=go-smbd
           pkgver=$VERSION
           pkgrel=1
           pkgdesc='Unprivileged SMB3 file server'
-          arch=('$LINUX_ARCH')
+          arch=('$arch')
           url='https://github.com/nexryai/go-smbd'
           license=('MIT')
           options=('!strip')
@@ -195,25 +202,26 @@ jobs:
             install -Dm644 "\$startdir/NOTICE" "\$pkgdir/usr/share/licenses/go-smbd/NOTICE"
           }
           EOF
-          docker run --rm --platform linux/amd64 \
-            -e LINUX_ARCH -v "$PWD/work/arch:/build" -w /build archlinux:base \
-            bash -euc '
-              trap '\''echo "::error::pacman step failed at line $LINENO (exit $?)" >&2'\'' ERR
-              if ! pacman -Sy --disable-download-timeout --noconfirm --needed fakeroot libarchive zstd debugedit > /tmp/pacman.log 2>&1; then
-                sed "s/^/::error::/" /tmp/pacman.log
-                exit 1
-              fi
-              useradd -M builder
-              chown -R builder /build
-              printf "\nCARCH=%s\n" "$LINUX_ARCH" >> /etc/makepkg.conf
-              if ! runuser -u builder -- makepkg --nodeps --noconfirm --ignorearch > /tmp/makepkg.log 2>&1; then
-                sed "s/^/::error::/" /tmp/makepkg.log
-                exit 1
-              fi
-              bsdtar -xOf ./*.pkg.tar.zst .PKGINFO | grep -Fx "arch = $LINUX_ARCH"
-              bsdtar -xOf ./*.pkg.tar.zst usr/bin/go-smbd | cmp - go-smbd
-            '
-          cp work/arch/*.pkg.tar.zst out/pacman/
+            docker run --rm --platform linux/amd64 \
+              -e ARCH="$arch" -v "$PWD/$dir:/build" -w /build archlinux:base \
+              bash -euc '
+                trap '\''echo "::error::pacman step failed at line $LINENO (exit $?)" >&2'\'' ERR
+                if ! pacman -Sy --disable-download-timeout --noconfirm --needed fakeroot libarchive zstd debugedit > /tmp/pacman.log 2>&1; then
+                  sed "s/^/::error::/" /tmp/pacman.log
+                  exit 1
+                fi
+                useradd -M builder
+                chown -R builder /build
+                printf "\nCARCH=%s\n" "$ARCH" >> /etc/makepkg.conf
+                if ! runuser -u builder -- makepkg --nodeps --noconfirm --ignorearch > /tmp/makepkg.log 2>&1; then
+                  sed "s/^/::error::/" /tmp/makepkg.log
+                  exit 1
+                fi
+                bsdtar -xOf ./*.pkg.tar.zst .PKGINFO | grep -Fx "arch = $ARCH"
+                bsdtar -xOf ./*.pkg.tar.zst usr/bin/go-smbd | cmp - go-smbd
+              '
+            cp "$dir"/*.pkg.tar.zst out/pacman/
+          done
       - name: Build Gentoo GPKG and overlay
         env:
           PUBLISH: ${{ needs.prepare.outputs.publish }}
@@ -372,7 +380,16 @@ jobs:
             cp "$repo/apt/"*.deb public/apt/pool/main/g/go-smbd/
             mkdir -p "public/dnf/$linux_arch" "public/pacman/$linux_arch"
             cp "$repo/dnf/$linux_arch/"*.rpm "public/dnf/$linux_arch/"
-            cp "$repo/pacman/"*.pkg.tar.zst "public/pacman/$linux_arch/"
+            for pkg in "$repo"/pacman/*.pkg.tar.zst; do
+              [ -e "$pkg" ] || continue
+              case "$pkg" in
+                *-x86_64.pkg.tar.zst) dest=x86_64 ;;
+                *-aarch64.pkg.tar.zst) dest=aarch64 ;;
+                *) echo "::error::Unexpected pacman package name: $pkg"; exit 1 ;;
+              esac
+              mkdir -p "public/pacman/$dest"
+              cp "$pkg" "public/pacman/$dest/"
+            done
             cp -r "$repo/gentoo/binhost" "public/gentoo/$arch"
           done
           (
