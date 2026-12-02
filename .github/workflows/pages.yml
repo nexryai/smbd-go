@@ -317,6 +317,14 @@ jobs:
               /usr/bin/smbd-go -help >/dev/null 2>&1
             '
           cp -r work/gentoo/binhost work/gentoo/distfiles work/gentoo/overlay out/gentoo/
+          mkdir -p out/gentoo/binhost/net-fs/smbd-go
+          find -L work/gentoo/binhost -type f -name '*.gpkg.tar' -exec cp -L {} out/gentoo/binhost/net-fs/smbd-go/ \;
+          find out/gentoo -type f -printf '%P %s\n' | sort > out/gentoo-files.txt
+          cat out/gentoo-files.txt
+          gpkg_count=$(find -L out/gentoo/binhost -type f -name '*.gpkg.tar' | wc -l)
+          echo "::notice::Gentoo GPKG files: $gpkg_count"
+          test "$gpkg_count" -eq 1
+          chmod -R a+rX out/gentoo
           grep -Fx "CPV: net-fs/smbd-go-$VERSION" out/gentoo/binhost/Packages
       - uses: actions/upload-artifact@v7
         with:
