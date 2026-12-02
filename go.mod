@@ -13,3 +13,5 @@ require (
 	golang.org/x/crypto v0.59.0 // indirect
 	golang.org/x/exp v0.0.0-20230817173708-d852ddb80c63 // indirect
 )
+
+replace github.com/macos-fuse-t/go-smb2 => ./third_party/go-smb2
