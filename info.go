@@ -1,0 +1,263 @@
+package main
+
+import (
+	"errors"
+	"io"
+	"os"
+	"path"
+	"strings"
+	"syscall"
+
+	"github.com/sonroyaalmerol/go-smb-server/smb/wire"
+	"golang.org/x/sys/unix"
+)
+
+func (s *session) setInfo(f *handle, msg []byte) ([]byte, error) {
+	var r wire.SetInfoRequest
+	if r.Parse(msg) != nil || r.InfoType != wire.InfoFile {
+		return nil, nt(wire.StatusInvalidParameter)
+	}
+	b := r.Buffer
+	switch r.FileInfoClass {
+	case wire.FileDispositionInformation, 64:
+		if len(b) < 1 {
+			return nil, nt(wire.StatusInvalidParameter)
+		}
+		if b[0]&1 != 0 && f.name == "." {
+			return nil, os.ErrPermission
+		}
+		f.deletePending = b[0]&1 != 0
+	case wire.FileEndOfFileInformation:
+		if len(b) < 8 {
+			return nil, nt(wire.StatusInvalidParameter)
+		}
+		if err := f.f.Truncate(int64(le.Uint64(b))); err != nil {
+			return nil, err
+		}
+	case wire.FileRenameInformation, 65:
+		if len(b) < 20 || int(le.Uint32(b[16:])) > len(b)-20 {
+			return nil, nt(wire.StatusInvalidParameter)
+		}
+		to, err := sharePath(b[20 : 20+int(le.Uint32(b[16:]))])
+		if err != nil {
+			return nil, err
+		}
+		from := f.name
+		if err := f.rename(s.root, to, b[0]&1 != 0); err != nil {
+			return nil, err
+		}
+		for _, open := range s.files {
+			if open.name == from || strings.HasPrefix(open.name, from+"/") {
+				open.name = to + open.name[len(from):]
+			}
+		}
+	case wire.FileBasicInfoClass:
+		var a wire.FileBasicInformation
+		if a.Parse(b) != nil {
+			return nil, nt(wire.StatusInvalidParameter)
+		}
+		if a.LastAccessTime != 0 || a.LastWriteTime != 0 {
+			fi, err := f.f.Stat()
+			if err != nil {
+				return nil, err
+			}
+			times := []unix.Timeval{unix.NsecToTimeval(fi.ModTime().UnixNano()), unix.NsecToTimeval(fi.ModTime().UnixNano())}
+			for i, v := range []uint64{a.LastAccessTime, a.LastWriteTime} {
+				if v != 0 && v != ^uint64(0) {
+					times[i] = unix.NsecToTimeval(wire.FiletimeToTime(v).UnixNano())
+				}
+			}
+			if err := unix.Futimes(int(f.f.Fd()), times); err != nil {
+				return nil, err
+			}
+		}
+	default:
+		return nil, nt(wire.StatusNotSupported)
+	}
+	return wire.SetInfoResponseAppend(header()), nil
+}
+
+func (f *handle) queryInfo(b []byte) ([]byte, error) {
+	fi, err := f.f.Stat()
+	if err != nil {
+		return nil, err
+	}
+	basic, standard := attributes(fi)
+	if f.deletePending {
+		standard.DeletePending = 1
+	}
+	inode := uint64(fi.Sys().(*syscall.Stat_t).Ino)
+	var data []byte
+	switch b[2] {
+	case wire.InfoFile:
+		name := encodeName(`\` + strings.ReplaceAll(f.name, "/", `\`))
+		switch b[3] {
+		case wire.FileBasicInfoClass:
+			data = basic.Append(nil)
+		case wire.FileStandardInfoClass:
+			data = standard.Append(nil)
+		case 6:
+			data = le.AppendUint64(nil, inode)
+		case 9:
+			data = append(le.AppendUint32(nil, uint32(len(name))), name...)
+		case wire.FileAllInformation:
+			data = basic.Append(nil)
+			data = standard.Append(data)
+			data = le.AppendUint64(data, inode)
+			data = append(data, make([]byte, 24)...)
+			le.PutUint32(data[76:], 0x1f01ff)
+			data = append(le.AppendUint32(data, uint32(len(name))), name...)
+		case wire.FileNetworkOpenInformation:
+			data = basic.Append(nil)[:32]
+			data = le.AppendUint64(data, standard.AllocationSize)
+			data = le.AppendUint64(data, standard.EndOfFile)
+			data = le.AppendUint32(data, basic.FileAttributes)
+			data = le.AppendUint32(data, 0)
+		case 35:
+			data = le.AppendUint32(nil, basic.FileAttributes)
+			data = le.AppendUint32(data, 0)
+		default:
+			return nil, nt(wire.StatusNotSupported)
+		}
+	case wire.InfoFilesystem:
+		data, err = f.fsInfo(b[3])
+		if err != nil {
+			return nil, err
+		}
+	default:
+		return nil, nt(wire.StatusNotSupported)
+	}
+	if len(data) > int(le.Uint32(b[4:])) {
+		return nil, nt(wire.StatusBufferTooSmall)
+	}
+	return wire.QueryInfoResponseAppend(header(), data), nil
+}
+
+func (f *handle) fsInfo(class byte) ([]byte, error) {
+	var st unix.Statfs_t
+	if err := unix.Fstatfs(int(f.f.Fd()), &st); err != nil {
+		return nil, err
+	}
+	var data []byte
+	switch class {
+	case wire.FileFsVolumeInformation:
+		label := encodeName("files")
+		data = make([]byte, 18)
+		le.PutUint32(data[8:], 1)
+		le.PutUint32(data[12:], uint32(len(label)))
+		data = append(data, label...)
+	case wire.FileFsAttributeInformation:
+		name := encodeName("go-smbd")
+		data = le.AppendUint32(nil, 7)
+		data = le.AppendUint32(data, 255)
+		data = le.AppendUint32(data, uint32(len(name)))
+		data = append(data, name...)
+	case wire.FileFsSizeInformation, wire.FileFsFullSizeInformation:
+		data = le.AppendUint64(nil, st.Blocks)
+		data = le.AppendUint64(data, st.Bavail)
+		if class == wire.FileFsFullSizeInformation {
+			data = le.AppendUint64(data, st.Bfree)
+		}
+		data = le.AppendUint32(data, uint32(st.Bsize)/512)
+		data = le.AppendUint32(data, 512)
+	case 4:
+		data = le.AppendUint32(nil, 7)
+		data = le.AppendUint32(data, 0x10)
+	case wire.FileFsSectorSizeInformation:
+		data = make([]byte, 28)
+		for i := 0; i < 16; i += 4 {
+			le.PutUint32(data[i:], 512)
+		}
+	default:
+		return nil, nt(wire.StatusNotSupported)
+	}
+	return data, nil
+}
+
+func (f *handle) enumerate(root *os.Root, msg []byte) ([]byte, error) {
+	var r wire.QueryDirectoryRequest
+	if r.Parse(msg) != nil {
+		return nil, nt(wire.StatusInvalidParameter)
+	}
+	fixed := map[byte]int{1: 64, 2: 68, 3: 94, 12: 12, 37: 104, 38: 80}[r.FileInformationClass]
+	if fixed == 0 {
+		return nil, nt(wire.StatusNotSupported)
+	}
+	if r.Flags&0x11 != 0 || f.pattern == "" {
+		if _, err := f.f.Seek(0, 0); err != nil {
+			return nil, err
+		}
+		f.pendingName = ""
+		f.pattern = decodeName(r.FileName)
+		if f.pattern == "" {
+			f.pattern = "*"
+		}
+	}
+	var entries []byte
+	prev := -1
+	for {
+		name := f.pendingName
+		if name == "" {
+			names, err := f.f.Readdirnames(1)
+			if errors.Is(err, io.EOF) {
+				break
+			}
+			if err != nil {
+				return nil, err
+			}
+			name = names[0]
+		}
+		f.pendingName = ""
+		matched, _ := path.Match(strings.ToLower(f.pattern), strings.ToLower(name))
+		if !matched {
+			continue
+		}
+		info, err := root.Lstat(path.Join(f.name, name))
+		if errors.Is(err, os.ErrNotExist) {
+			continue
+		}
+		if err != nil {
+			return nil, err
+		}
+		if !info.IsDir() && !info.Mode().IsRegular() {
+			continue
+		}
+		encoded := encodeName(name)
+		size := (fixed + len(encoded) + 7) &^ 7
+		if len(entries)+size > int(min(r.OutputBufferLength, maxIO)) {
+			f.pendingName = name
+			break
+		}
+		start := len(entries)
+		entries = append(entries, make([]byte, size)...)
+		entry := entries[start:]
+		if prev >= 0 {
+			le.PutUint32(entries[prev:], uint32(start-prev))
+		}
+		prev = start
+		if fixed == 12 {
+			le.PutUint32(entry[8:], uint32(len(encoded)))
+		} else {
+			b, z := attributes(info)
+			copy(entry[8:40], b.Append(nil)[:32])
+			le.PutUint64(entry[40:], z.EndOfFile)
+			le.PutUint64(entry[48:], z.AllocationSize)
+			le.PutUint32(entry[56:], b.FileAttributes)
+			le.PutUint32(entry[60:], uint32(len(encoded)))
+			if fixed == 104 || fixed == 80 {
+				le.PutUint64(entry[fixed-8:], uint64(info.Sys().(*syscall.Stat_t).Ino))
+			}
+		}
+		copy(entry[fixed:], encoded)
+		if r.Flags&2 != 0 {
+			break
+		}
+	}
+	if len(entries) == 0 {
+		if f.pendingName != "" {
+			return nil, nt(wire.StatusBufferTooSmall)
+		}
+		return nil, nt(wire.StatusNoMoreFiles)
+	}
+	return wire.QueryInfoResponseAppend(header(), entries), nil
+}

@@ -1,286 +1,261 @@
-//go:build linux || darwin
-
 package main
 
 import (
+	"crypto/rand"
 	"errors"
 	"io"
+	"io/fs"
 	"os"
 	"path"
 	"strings"
-	"sync"
 	"syscall"
 
-	"github.com/macos-fuse-t/go-smb2/vfs"
+	"github.com/sonroyaalmerol/go-smb-server/smb/wire"
 	"golang.org/x/sys/unix"
 )
 
-type disk struct {
-	root    *os.Root
-	mu      sync.Mutex
-	next    vfs.VfsHandle
-	handles map[vfs.VfsHandle]*os.File
-	names   map[vfs.VfsHandle]string
+type handle struct {
+	f             *os.File
+	name          string
+	deletePending bool
+	pendingName   string
+	pattern       string
 }
 
-func relative(p string) string {
-	p = strings.TrimLeft(p, "/")
-	if p == "" {
-		return "."
+func sharePath(raw []byte) (string, error) {
+	if len(raw)%2 != 0 {
+		return "", nt(wire.StatusInvalidParameter)
 	}
-	return p
+	name := strings.ReplaceAll(decodeName(raw), `\`, "/")
+	if name == "" {
+		return ".", nil
+	}
+	if !fs.ValidPath(name) || strings.ContainsAny(name, ":\x00") {
+		return "", os.ErrPermission
+	}
+	return name, nil
 }
 
-func attrs(info os.FileInfo, err error) (*vfs.Attributes, error) {
+func (s *session) create(msg []byte, lastID *[16]byte) ([]byte, error) {
+	var r wire.CreateRequest
+	if r.Parse(msg) != nil {
+		return nil, nt(wire.StatusInvalidParameter)
+	}
+	if len(s.files) >= 1024 {
+		return nil, nt(wire.StatusInsufficientResources)
+	}
+	name, err := sharePath(r.Name)
 	if err != nil {
 		return nil, err
 	}
-	st, ok := vfs.CompatStat(info)
-	if !ok {
-		return nil, syscall.EIO
+	fi, err := s.root.Lstat(name)
+	exists := err == nil
+	if err != nil && !errors.Is(err, os.ErrNotExist) {
+		return nil, err
 	}
-	a := new(vfs.Attributes)
-	switch {
-	case info.IsDir():
-		a.SetFileType(vfs.FileTypeDirectory)
-	case info.Mode().IsRegular():
-		a.SetFileType(vfs.FileTypeRegularFile)
+	if exists && !fi.IsDir() && !fi.Mode().IsRegular() {
+		return nil, os.ErrPermission
+	}
+	isDir := r.CreateOptions&wire.FileDirectoryFile != 0
+	if exists {
+		if isDir && !fi.IsDir() {
+			return nil, syscall.ENOTDIR
+		}
+		if fi.IsDir() && r.CreateOptions&0x40 != 0 {
+			return nil, syscall.EISDIR
+		}
+		isDir = fi.IsDir()
+	}
+	flags := unix.O_NOFOLLOW | unix.O_NONBLOCK
+	if r.DesiredAccess&(0x40000000|0x10000000|2|4) != 0 {
+		flags |= os.O_RDWR
+	}
+	action := wire.FileOpened
+	switch r.CreateDisposition {
+	case wire.FileOpen:
+	case wire.FileCreate:
+		if exists {
+			return nil, os.ErrExist
+		}
+		flags |= os.O_CREATE | os.O_EXCL
+	case wire.FileOpenIf:
+		flags |= os.O_CREATE
+	case wire.FileOverwrite:
+		flags |= os.O_TRUNC | os.O_RDWR
+		action = wire.FileOverwritten
+	case wire.FileOverwriteIf, wire.FileSupersede:
+		flags |= os.O_TRUNC | os.O_CREATE | os.O_RDWR
+		action = wire.FileOverwritten
 	default:
-		return nil, syscall.EACCES
+		return nil, nt(wire.StatusInvalidParameter)
 	}
-	a.SetDeviceNumber(st.Dev)
-	a.SetInodeNumber(st.Ino)
-	a.SetLinkCount(st.Nlink)
-	a.SetSizeBytes(uint64(info.Size()))
-	a.SetDiskSizeBytes(uint64(st.Blocks) * 512)
-	a.SetUnixMode(uint32(info.Mode()))
-	a.SetPermissions(vfs.NewPermissionsFromMode(uint32(info.Mode().Perm())))
-	a.SetUID(st.UID)
-	a.SetGID(st.GID)
-	a.SetAccessTime(st.Atime)
-	a.SetLastDataModificationTime(st.Mtime)
-	a.SetLastStatusChangeTime(st.Ctime)
-	a.SetBirthTime(st.Btime)
-	return a, nil
-}
-
-func (d *disk) file(h vfs.VfsHandle) *os.File {
-	d.mu.Lock()
-	defer d.mu.Unlock()
-	return d.handles[h] // os.File operations return ErrInvalid on a nil receiver.
-}
-
-func (d *disk) Open(p string, flags, mode int) (vfs.VfsHandle, error) {
-	p = relative(p)
-	f, err := d.root.OpenFile(p, flags|unix.O_NOFOLLOW|unix.O_NONBLOCK, os.FileMode(mode)&0700)
-	if err != nil {
-		return 0, err
+	if !exists && flags&os.O_CREATE != 0 {
+		action = wire.FileCreated
 	}
-	if _, err := attrs(f.Stat()); err != nil {
-		f.Close()
-		return 0, err
-	}
-	d.mu.Lock()
-	defer d.mu.Unlock()
-	if d.names == nil {
-		d.names = make(map[vfs.VfsHandle]string)
-	}
-	d.next++
-	d.handles[d.next], d.names[d.next] = f, p
-	return d.next, nil
-}
-
-func (d *disk) OpenDir(p string) (vfs.VfsHandle, error) { return d.Open(p, unix.O_DIRECTORY, 0) }
-func (d *disk) Close(h vfs.VfsHandle) error {
-	d.mu.Lock()
-	defer d.mu.Unlock()
-	f := d.handles[h]
-	delete(d.handles, h)
-	delete(d.names, h)
-	return f.Close()
-}
-func (d *disk) GetAttr(h vfs.VfsHandle) (*vfs.Attributes, error) {
-	if h == 0 {
-		return attrs(d.root.Stat("."))
-	}
-	return attrs(d.file(h).Stat())
-}
-func (d *disk) Lookup(h vfs.VfsHandle, p string) (*vfs.Attributes, error) {
-	d.mu.Lock()
-	defer d.mu.Unlock()
-	if h != 0 && d.handles[h] == nil {
-		return nil, syscall.EBADF
-	}
-	return attrs(d.root.Lstat(path.Join(d.names[h], relative(p))))
-}
-func (d *disk) Mkdir(p string, mode int) (*vfs.Attributes, error) {
-	p = relative(p)
-	if err := d.root.Mkdir(p, os.FileMode(mode)&0700); err != nil {
-		return nil, err
-	}
-	return attrs(d.root.Stat(p))
-}
-func (d *disk) Read(h vfs.VfsHandle, b []byte, off uint64, _ int) (int, error) {
-	return d.file(h).ReadAt(b, int64(off))
-}
-func (d *disk) Write(h vfs.VfsHandle, b []byte, off uint64, _ int) (int, error) {
-	return d.file(h).WriteAt(b, int64(off))
-}
-func (d *disk) FSync(h vfs.VfsHandle) error              { return d.file(h).Sync() }
-func (d *disk) Flush(h vfs.VfsHandle) error              { return d.FSync(h) }
-func (d *disk) Truncate(h vfs.VfsHandle, n uint64) error { return d.file(h).Truncate(int64(n)) }
-
-func (d *disk) ReadDir(h vfs.VfsHandle, flags, max int) ([]vfs.DirInfo, error) {
-	d.mu.Lock()
-	defer d.mu.Unlock()
-	f := d.handles[h]
-	if flags&vfs.ReadDirRestart != 0 {
-		if _, err := f.Seek(0, 0); err != nil {
-			return nil, err
+	if isDir {
+		if flags&os.O_TRUNC != 0 {
+			return nil, syscall.EISDIR
 		}
-	}
-	for {
-		names, err := f.Readdirnames(max)
-		if err != nil {
-			return nil, err
-		}
-		var result []vfs.DirInfo
-		for _, name := range names {
-			a, err := attrs(d.root.Lstat(path.Join(d.names[h], name)))
-			if errors.Is(err, os.ErrNotExist) || errors.Is(err, syscall.EACCES) {
-				continue
-			}
-			if err != nil {
+		if !exists && flags&os.O_CREATE != 0 {
+			if err := s.root.Mkdir(name, 0700); err != nil {
 				return nil, err
 			}
-			result = append(result, vfs.DirInfo{Name: name, Attributes: *a})
 		}
-		if len(result) > 0 {
-			return result, nil
-		}
-		if max <= 0 || len(names) == 0 {
-			return nil, io.EOF
-		}
+		flags = unix.O_DIRECTORY | unix.O_NOFOLLOW
 	}
+	f, err := s.root.OpenFile(name, flags, 0600)
+	if err != nil {
+		return nil, err
+	}
+	fi, err = f.Stat()
+	if err != nil || (!fi.Mode().IsRegular() && !fi.IsDir()) {
+		f.Close()
+		return nil, os.ErrPermission
+	}
+	// Do not accept delete-on-close on the share root.
+	pending := r.CreateOptions&wire.FileDeleteOnClose != 0
+	if pending && name == "." {
+		f.Close()
+		return nil, os.ErrPermission
+	}
+	rand.Read(lastID[:])
+	s.files[*lastID] = &handle{f: f, name: name, deletePending: pending}
+	basic, standard := attributes(fi)
+	resp := wire.CreateResponse{CreateAction: action, CreationTime: basic.CreationTime, LastAccessTime: basic.LastAccessTime, LastWriteTime: basic.LastWriteTime, ChangeTime: basic.ChangeTime, FileAttributes: basic.FileAttributes, AllocationSize: standard.AllocationSize, EndOfFile: standard.EndOfFile, FileId: *lastID}
+	return resp.Append(header()), nil
 }
 
-func (d *disk) Unlink(h vfs.VfsHandle) error {
-	d.mu.Lock()
-	defer d.mu.Unlock()
-	p, err := d.currentName(h)
+func attributes(fi os.FileInfo) (wire.FileBasicInformation, wire.FileStandardInformation) {
+	t := wire.TimeToFiletime(fi.ModTime())
+	b := wire.FileBasicInformation{CreationTime: t, LastAccessTime: t, LastWriteTime: t, ChangeTime: t, FileAttributes: 0x80}
+	st := fi.Sys().(*syscall.Stat_t)
+	size := wire.FileStandardInformation{EndOfFile: uint64(fi.Size()), AllocationSize: uint64(st.Blocks) * 512, NumberOfLinks: uint32(st.Nlink)}
+	if fi.IsDir() {
+		b.FileAttributes = 0x10
+		size.Directory = 1
+		size.EndOfFile = 0
+		size.AllocationSize = 0
+	}
+	return b, size
+}
+
+func (f *handle) checkName(root *os.Root) error {
+	if f.name == "." {
+		return os.ErrPermission
+	}
+	info, err := f.f.Stat()
 	if err != nil {
 		return err
 	}
-	return d.root.Remove(p)
-}
-
-// A path can be replaced locally or by another connection after open.
-func (d *disk) currentName(h vfs.VfsHandle) (string, error) {
-	p := d.names[h]
-	info, err := d.handles[h].Stat()
-	if err != nil {
-		return "", err
-	}
-	current, err := d.root.Lstat(p)
-	if err != nil {
-		return "", err
-	}
-	if p == "." || !os.SameFile(info, current) {
-		return "", syscall.EACCES
-	}
-	return p, nil
-}
-
-func (d *disk) Rename(h vfs.VfsHandle, to string, replace int) error {
-	d.mu.Lock()
-	defer d.mu.Unlock()
-	from, err := d.currentName(h)
+	current, err := root.Lstat(f.name)
 	if err != nil {
 		return err
 	}
-	to = relative(to)
-	if replace == 0 {
-		err = d.renameExclusive(from, to)
-	} else {
-		err = d.root.Rename(from, to)
-	}
-	if err != nil {
-		return err
-	}
-	for id, p := range d.names {
-		if p == from || strings.HasPrefix(p, from+"/") {
-			d.names[id] = to + p[len(from):]
-		}
+	if !os.SameFile(info, current) {
+		return os.ErrNotExist
 	}
 	return nil
 }
-
-// ksmbd_vfs_rename checks RENAME_NOREPLACE while holding the parent
-// directory locks. A separate Stat then Rename would lose that guarantee.
-func (d *disk) renameExclusive(from, to string) error {
-	oldDir, oldName := path.Split(from)
-	newDir, newName := path.Split(to)
-	if oldName == "." || oldName == ".." || newName == "." || newName == ".." {
-		return syscall.EINVAL
+func (f *handle) close(root *os.Root) error {
+	defer f.f.Close()
+	if !f.deletePending {
+		return nil
 	}
-	src, err := d.root.OpenFile(relative(oldDir), unix.O_DIRECTORY, 0)
+	if err := f.checkName(root); err != nil {
+		return err
+	}
+	return root.Remove(f.name)
+}
+
+// ksmbd_vfs_rename performs its no-replace check under a directory lock.
+// Use the host's atomic no-replace operation relative to pinned parents.
+func (f *handle) rename(root *os.Root, to string, replace bool) error {
+	if err := f.checkName(root); err != nil {
+		return err
+	}
+	if to == "." {
+		return os.ErrPermission
+	}
+	if replace {
+		return root.Rename(f.name, to)
+	}
+	src, err := root.OpenFile(path.Dir(f.name), unix.O_DIRECTORY, 0)
 	if err != nil {
 		return err
 	}
 	defer src.Close()
-	dst, err := d.root.OpenFile(relative(newDir), unix.O_DIRECTORY, 0)
+	dst, err := root.OpenFile(path.Dir(to), unix.O_DIRECTORY, 0)
 	if err != nil {
 		return err
 	}
 	defer dst.Close()
-	return renameNoReplace(int(src.Fd()), oldName, int(dst.Fd()), newName)
+	return renameNoReplace(int(src.Fd()), path.Base(f.name), int(dst.Fd()), path.Base(to))
 }
 
-func (d *disk) SetAttr(h vfs.VfsHandle, a *vfs.Attributes) (*vfs.Attributes, error) {
-	d.mu.Lock()
-	defer d.mu.Unlock()
-	f := d.handles[h]
-	old, err := attrs(f.Stat())
-	if err != nil {
-		return nil, err
+func (s *session) fileCommand(h *wire.Header, msg []byte, previous [16]byte) ([]byte, error) {
+	var off int
+	switch h.Command {
+	case wire.CmdClose, wire.CmdFlush, wire.CmdQueryDirectory:
+		off = 8
+	case wire.CmdRead, wire.CmdWrite, wire.CmdSetInfo:
+		off = 16
+	case wire.CmdQueryInfo:
+		off = 24
+	default:
+		return nil, nt(wire.StatusNotSupported)
 	}
-	at, aset := a.GetAccessTime()
-	mt, mset := a.GetLastDataModificationTime()
-	if aset || mset {
-		if !aset {
-			at, _ = old.GetAccessTime()
+	b := msg[64:]
+	if len(b) < off+16 {
+		return nil, nt(wire.StatusInvalidParameter)
+	}
+	id := [16]byte(b[off : off+16])
+	if h.Flags&wire.FlagRelatedOps != 0 && id == [16]byte{255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255} {
+		id = previous
+	}
+	f := s.files[id]
+	if f == nil {
+		return nil, nt(wire.StatusInvalidHandle)
+	}
+	switch h.Command {
+	case wire.CmdClose:
+		var r wire.CloseResponse
+		if le.Uint16(b[2:])&1 != 0 {
+			fi, err := f.f.Stat()
+			if err != nil {
+				return nil, err
+			}
+			a, z := attributes(fi)
+			r = wire.CloseResponse{Flags: 1, CreationTime: a.CreationTime, LastAccessTime: a.LastAccessTime, LastWriteTime: a.LastWriteTime, ChangeTime: a.ChangeTime, FileAttributes: a.FileAttributes, AllocationSize: z.AllocationSize, EndOfFile: z.EndOfFile}
 		}
-		if !mset {
-			mt, _ = old.GetLastDataModificationTime()
+		delete(s.files, id)
+		return r.Append(header()), f.close(s.root)
+	case wire.CmdFlush:
+		return wire.FlushResponseAppend(header()), f.f.Sync()
+	case wire.CmdRead:
+		var r wire.ReadRequest
+		if r.Parse(msg) != nil || r.Length > maxIO {
+			return nil, nt(wire.StatusInvalidParameter)
 		}
-		err = unix.Futimes(int(f.Fd()), []unix.Timeval{unix.NsecToTimeval(at.UnixNano()), unix.NsecToTimeval(mt.UnixNano())})
-		if err != nil {
-			return nil, err
+		reply := wire.ReadResponseAlloc(header(), int(r.Length))
+		n, err := f.f.ReadAt(reply[80:], int64(r.Offset))
+		if n > 0 && errors.Is(err, io.EOF) {
+			err = nil
 		}
+		return wire.ReadResponseSetCount(reply, 64, n), err
+	case wire.CmdWrite:
+		var r wire.WriteRequest
+		if r.Parse(msg) != nil || r.Length > maxIO {
+			return nil, nt(wire.StatusInvalidParameter)
+		}
+		n, err := f.f.WriteAt(r.Data, int64(r.Offset))
+		return wire.WriteResponseAppend(header(), uint32(n)), err
+	case wire.CmdQueryDirectory:
+		return f.enumerate(s.root, msg)
+	case wire.CmdQueryInfo:
+		return f.queryInfo(b)
+	case wire.CmdSetInfo:
+		return s.setInfo(f, msg)
+	default:
+		return nil, nt(wire.StatusNotSupported)
 	}
-	return attrs(f.Stat())
 }
-func (d *disk) StatFS(_ vfs.VfsHandle) (*vfs.FSAttributes, error) {
-	f, err := d.root.Open(".")
-	if err != nil {
-		return nil, err
-	}
-	defer f.Close()
-	var s unix.Statfs_t
-	if err := unix.Fstatfs(int(f.Fd()), &s); err != nil {
-		return nil, err
-	}
-	return new(vfs.FSAttributes).SetBlockSize(uint64(s.Bsize)).SetIOSize(uint64(s.Bsize)).SetBlocks(s.Blocks).SetFreeBlocks(s.Bfree).SetAvailableBlocks(s.Bavail).SetFiles(s.Files).SetFreeFiles(s.Ffree), nil
-}
-
-func (*disk) Readlink(vfs.VfsHandle) (string, error) { return "", syscall.ENOTSUP }
-func (*disk) Symlink(vfs.VfsHandle, string, int) (*vfs.Attributes, error) {
-	return nil, syscall.ENOTSUP
-}
-func (*disk) Link(vfs.VfsNode, vfs.VfsNode, string) (*vfs.Attributes, error) {
-	return nil, syscall.ENOTSUP
-}
-func (*disk) Listxattr(vfs.VfsHandle) ([]string, error)           { return nil, nil }
-func (*disk) Getxattr(vfs.VfsHandle, string, []byte) (int, error) { return 0, syscall.ENOTSUP }
-func (*disk) Setxattr(vfs.VfsHandle, string, []byte) error        { return syscall.ENOTSUP }
-func (*disk) Removexattr(vfs.VfsHandle, string) error             { return syscall.ENOTSUP }

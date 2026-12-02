@@ -1,0 +1,276 @@
+package main
+
+import (
+	"bytes"
+	"context"
+	"crypto/rand"
+	"encoding/binary"
+	"errors"
+	"io"
+	"os"
+	"strings"
+	"syscall"
+	"time"
+	"unicode/utf16"
+
+	"github.com/sonroyaalmerol/go-smb-server/smb/auth"
+	"github.com/sonroyaalmerol/go-smb-server/smb/ntlmssp"
+	"github.com/sonroyaalmerol/go-smb-server/smb/signing"
+	"github.com/sonroyaalmerol/go-smb-server/smb/wire"
+)
+
+var le = binary.LittleEndian
+
+const maxIO = 65536
+const securityMode = wire.SigningEnabled | wire.SigningRequired
+
+type session struct {
+	*service
+	auth    auth.Authenticator
+	signer  *signing.Signer
+	dialect uint16
+	id      uint64
+	tree    bool
+	files   map[[16]byte]*handle
+}
+
+func decodeName(b []byte) string {
+	u := make([]uint16, len(b)/2)
+	for i := range u {
+		u[i] = le.Uint16(b[2*i:])
+	}
+	return string(utf16.Decode(u))
+}
+func encodeName(s string) []byte {
+	var b []byte
+	for _, v := range utf16.Encode([]rune(s)) {
+		b = le.AppendUint16(b, v)
+	}
+	return b
+}
+func nt(code uint32) error { return wire.NewNTError(code) }
+func status(err error) uint32 {
+	var e *wire.NTError
+	switch {
+	case err == nil:
+		return wire.StatusSuccess
+	case errors.As(err, &e):
+		return e.Status
+	case errors.Is(err, os.ErrNotExist):
+		return wire.StatusObjectNameNotFound
+	case errors.Is(err, os.ErrExist):
+		return wire.StatusObjectNameCollision
+	case errors.Is(err, syscall.ENOTDIR):
+		return wire.StatusNotADirectory
+	case errors.Is(err, syscall.EISDIR):
+		return wire.StatusFileIsADirectory
+	case errors.Is(err, syscall.ENOTEMPTY):
+		return 0xc0000101
+	case errors.Is(err, io.EOF):
+		return wire.StatusEndOfFile
+	default:
+		return wire.StatusAccessDenied
+	}
+}
+func header() []byte { return make([]byte, wire.HeaderSize) }
+
+func (s *session) process(frame []byte) ([]byte, error) {
+	// A legacy multi-protocol probe only invites a second, SMB2-format
+	// negotiation. No SMB1 session or file commands are accepted.
+	if s.dialect == 0 && len(frame) >= 35 && bytes.Equal(frame[:5], []byte("\xffSMBr")) && bytes.Contains(frame[35:], []byte("SMB 2.???\x00")) {
+		h := wire.NewHeader(wire.CmdNegotiate)
+		h.Flags = wire.FlagServerToRedir
+		h.Credit = 1
+		return s.negotiateResponse(wire.DialectWildcard, h.Append(nil)), nil
+	}
+	var out []byte
+	var previous wire.Header
+	var lastID [16]byte
+	for index := 0; ; index++ {
+		var h wire.Header
+		if err := h.Parse(frame); err != nil {
+			return nil, err
+		}
+		if h.IsResponse() || h.StructureSize != 64 || index >= 64 {
+			return nil, errors.New("invalid SMB request")
+		}
+		next := int(h.NextCommand)
+		msg := frame
+		if next != 0 {
+			if next < 64 || next%8 != 0 || next > len(frame)-64 {
+				return nil, errors.New("invalid compound offset")
+			}
+			msg = frame[:next]
+		}
+		if s.signer != nil {
+			valid, err := s.signer.Verify(msg)
+			if h.Flags&wire.FlagSigned == 0 || !valid || err != nil {
+				return nil, errors.New("invalid SMB signature")
+			}
+		}
+		related := h.Flags&wire.FlagRelatedOps != 0
+		if related && index == 0 {
+			return nil, errors.New("missing compound predecessor")
+		}
+		if related {
+			h.SessionId, h.TreeId = previous.SessionId, previous.TreeId
+		} else {
+			lastID = [16]byte{}
+		}
+		var reply []byte
+		var err error
+		if related && previous.Status != 0 {
+			err = nt(previous.Status)
+		} else {
+			reply, err = s.dispatch(&h, msg, &lastID)
+		}
+		h.Status = status(err)
+		if err != nil && h.Status != wire.StatusMoreProcessingRequired {
+			reply = (&wire.ErrorResponse{}).Append(header())
+		}
+		h.Flags = wire.FlagServerToRedir | (h.Flags & wire.FlagRelatedOps)
+		h.Credit = max(1, min(h.Credit, 32))
+		h.Signature = [16]byte{}
+		h.NextCommand = 0
+		if next != 0 {
+			reply = append(reply, make([]byte, (-len(reply))&7)...)
+			h.NextCommand = uint32(len(reply))
+		}
+		if s.signer != nil {
+			h.Flags |= wire.FlagSigned
+		}
+		h.EncodeAt(reply)
+		if s.signer != nil {
+			if err := s.signer.Sign(reply); err != nil {
+				return nil, err
+			}
+		}
+		out = append(out, reply...)
+		if h.Command == wire.CmdLogoff && err == nil {
+			s.signer = nil
+			s.id = 0
+			s.auth = ntlmssp.NewServer(s.service, "GOSMBD")()
+		}
+		if next == 0 {
+			return out, nil
+		}
+		previous = h
+		frame = frame[next:]
+	}
+}
+
+func (s *session) negotiateResponse(dialect uint16, dst []byte) []byte {
+	// GSS InitialContextToken for SPNEGO, offering the NTLMSSP OID.
+	const mechanisms = "\x60\x1c\x06\x06\x2b\x06\x01\x05\x05\x02\xa0\x12\x30\x10\xa0\x0e\x30\x0c\x06\x0a\x2b\x06\x01\x04\x01\x82\x37\x02\x02\x0a"
+	r := wire.NegotiateResponse{ServerGuid: s.guid, SecurityMode: securityMode, DialectRevision: dialect, MaxReadSize: maxIO, MaxWriteSize: maxIO, MaxTransactSize: maxIO, SystemTime: wire.TimeToFiletime(time.Now()), SecurityBuffer: []byte(mechanisms)}
+	return r.Append(dst)
+}
+func (s *session) dispatch(h *wire.Header, msg []byte, lastID *[16]byte) ([]byte, error) {
+	switch h.Command {
+	case wire.CmdNegotiate:
+		var req wire.NegotiateRequest
+		if s.dialect != 0 || req.Parse(msg[64:]) != nil {
+			return nil, nt(wire.StatusInvalidParameter)
+		}
+		var best uint16
+		for _, d := range req.Dialects {
+			if d == wire.DialectSMB30 || d == wire.DialectSMB302 || d == wire.DialectWildcard {
+				best = max(best, d)
+			}
+		}
+		if best == 0 {
+			return nil, nt(wire.StatusNotSupported)
+		}
+		if best != wire.DialectWildcard {
+			s.dialect = best
+		}
+		return s.negotiateResponse(best, header()), nil
+	case wire.CmdSessionSetup:
+		var req wire.SessionSetupRequest
+		if s.dialect == 0 || s.signer != nil || h.SessionId != s.id || req.Parse(msg) != nil {
+			return nil, nt(wire.StatusInvalidParameter)
+		}
+		res, err := s.auth.Accept(context.Background(), req.SecurityBuffer)
+		if err != nil {
+			return nil, nt(wire.StatusLogonFailure)
+		}
+		if s.id == 0 {
+			var b [8]byte
+			rand.Read(b[:])
+			s.id = le.Uint64(b[:]) | 1
+		}
+		h.SessionId = s.id
+		token := res.OutputToken
+		if bytes.HasPrefix(req.SecurityBuffer, []byte("NTLMSSP\x00")) {
+			token = nil
+			if res.Identity == nil {
+				token, err = ntlmssp.UnwrapSPNEGOToken(res.OutputToken)
+				if err != nil {
+					return nil, err
+				}
+			}
+		}
+		reply := (&wire.SessionSetupResponse{SecurityBuffer: token}).Append(header())
+		if res.Identity == nil {
+			return reply, nt(wire.StatusMoreProcessingRequired)
+		}
+		s.signer, err = signing.NewSigner(signing.DeriveSigningKey(res.SessionKey), signing.AlgoAESCMAC)
+		return reply, err
+	}
+	if s.signer == nil || h.SessionId != s.id {
+		return nil, nt(wire.StatusUserSessionDeleted)
+	}
+	switch h.Command {
+	case wire.CmdTreeConnect:
+		var r wire.TreeConnectRequest
+		if r.Parse(msg) != nil {
+			return nil, nt(wire.StatusInvalidParameter)
+		}
+		parts := strings.Split(strings.TrimPrefix(decodeName(r.Path), `\\`), `\`)
+		if len(parts) != 2 || !strings.EqualFold(parts[1], s.share) {
+			return nil, nt(wire.StatusBadNetworkName)
+		}
+		s.tree = true
+		h.TreeId = 1
+		return (&wire.TreeConnectResponse{ShareType: wire.ShareTypeDisk, MaximalAccess: 0x1f01ff}).Append(header()), nil
+	case wire.CmdLogoff:
+		s.closeFiles()
+		s.tree = false
+		return wire.LogoffResponse{}.Append(header()), nil
+	case wire.CmdEcho:
+		return wire.FlushResponseAppend(header()), nil
+	}
+	if !s.tree || h.TreeId != 1 {
+		return nil, nt(wire.StatusNetworkNameDeleted)
+	}
+	switch h.Command {
+	case wire.CmdTreeDisconnect:
+		s.closeFiles()
+		s.tree = false
+		return wire.TreeDisconnectResponse{}.Append(header()), nil
+	case wire.CmdCreate:
+		return s.create(msg, lastID)
+	case wire.CmdIoctl:
+		var r wire.IoctlRequest
+		if r.Parse(msg) != nil {
+			return nil, nt(wire.StatusInvalidParameter)
+		}
+		if r.CtlCode != wire.FSCTLValidateNegotiateInfo {
+			return nil, nt(wire.StatusNotSupported)
+		}
+		info := make([]byte, 24)
+		copy(info[4:], s.guid[:])
+		le.PutUint16(info[20:], securityMode)
+		le.PutUint16(info[22:], s.dialect)
+		return wire.IoctlResponseAppend(header(), r.CtlCode, r.FileId, nil, info, r.Flags), nil
+	default:
+		return s.fileCommand(h, msg, *lastID)
+	}
+}
+
+func (s *session) closeFiles() {
+	for id, f := range s.files {
+		f.close(s.root)
+		delete(s.files, id)
+	}
+}
