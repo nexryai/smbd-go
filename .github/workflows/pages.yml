@@ -206,7 +206,7 @@ jobs:
               -e ARCH="$arch" -v "$PWD/$dir:/build" -w /build archlinux:base \
               bash -euc '
                 trap '\''echo "::error::pacman step failed at line $LINENO (exit $?)" >&2'\'' ERR
-                if ! pacman -Sy --disable-download-timeout --noconfirm --needed fakeroot libarchive zstd debugedit > /tmp/pacman.log 2>&1; then
+                if ! pacman -Sy --disable-download-timeout --noconfirm --needed fakeroot libarchive zstd debugedit diffutils > /tmp/pacman.log 2>&1; then
                   sed "s/^/::error::/" /tmp/pacman.log
                   exit 1
                 fi
