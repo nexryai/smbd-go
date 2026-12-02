@@ -199,7 +199,10 @@ jobs:
             -e LINUX_ARCH -v "$PWD/work/arch:/build" -w /build archlinux:base \
             bash -euc '
               trap '\''echo "::error::pacman step failed at line $LINENO (exit $?)" >&2'\'' ERR
-              pacman -Sy --noconfirm --needed fakeroot libarchive zstd
+              if ! pacman -Sy --disable-download-timeout --noconfirm --needed fakeroot libarchive zstd debugedit > /tmp/pacman.log 2>&1; then
+                sed "s/^/::error::/" /tmp/pacman.log
+                exit 1
+              fi
               useradd -M builder
               chown -R builder /build
               printf "\nCARCH=%s\n" "$LINUX_ARCH" >> /etc/makepkg.conf
