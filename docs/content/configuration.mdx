@@ -25,7 +25,7 @@ The `~/` prefix expands to the service user's home. Other relative paths are res
 ```bash
 read -rsp 'SMB password: ' SMBD_PASSWORD; echo
 export SMBD_PASSWORD
-go-smbd
+smbd-go
 ```
 
 Sign in with the server account name (`id -un` on the server) and the SMB password you set. The package does not start a system service.

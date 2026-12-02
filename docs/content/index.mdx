@@ -1,11 +1,11 @@
 ---
-title: go-smbd
+title: smbd-go
 description: A user-space SMB3 file server for Linux and macOS.
 ---
 
-go-smbd shares directories using the permissions of the account that runs it. One instance can serve multiple shares for that account. Start separate instances, each with its own listener, to serve multiple OS accounts.
+smbd-go shares directories using the permissions of the account that runs it. One instance can serve multiple shares for that account. Start separate instances, each with its own listener, to serve multiple OS accounts.
 
-- [Install go-smbd](./installation/) from an APT, DNF, pacman, or Gentoo binary package repository.
+- [Install smbd-go](./installation/) from an APT, DNF, pacman, or Gentoo binary package repository.
 - [Configure and connect](./configuration/) to one or more shares.
 
 The server requires NTLMv2 authentication and SMB signing. It supports SMB 3.0, 3.0.2, and 3.1.1. SMB encryption, Kerberos, and Windows ACLs are outside the current scope. Use a network you trust: signing protects integrity but does not encrypt file contents.

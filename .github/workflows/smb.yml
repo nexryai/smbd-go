@@ -23,7 +23,7 @@ jobs:
       - uses: actions/setup-go@v6
         with:
           go-version-file: go.mod
-      - run: go test ./... && go vet ./... && go build -o "$RUNNER_TEMP/smbd" .
+      - run: go test ./... && go vet ./... && go build -o "$RUNNER_TEMP/smbd-go" .
       - if: runner.os == 'Linux'
         run: sudo apt-get update && sudo apt-get install -y cifs-utils smbclient
       - name: Mount with the native client and exercise the share
@@ -34,12 +34,12 @@ jobs:
           src="$RUNNER_TEMP/share"
           mnt="$RUNNER_TEMP/mount"
           mkdir "$src" "$mnt" "$RUNNER_TEMP/archive"
-          cat >"$RUNNER_TEMP/smbd.yaml" <<'EOF'
+          cat >"$RUNNER_TEMP/smbd-go.yaml" <<'EOF'
           shares:
             files: share
             archive: archive
           EOF
-          "$RUNNER_TEMP/smbd" -config "$RUNNER_TEMP/smbd.yaml" >"$RUNNER_TEMP/server.log" 2>&1 &
+          "$RUNNER_TEMP/smbd-go" -config "$RUNNER_TEMP/smbd-go.yaml" >"$RUNNER_TEMP/server.log" 2>&1 &
           pid=$!
           trap 'kill "$pid" || true; cat "$RUNNER_TEMP/server.log"' EXIT
           for i in {1..50}; do
@@ -81,7 +81,7 @@ jobs:
         with:
           go-version-file: go.mod
       - name: Build the Linux daemon for WSL
-        run: go build -o smbd .
+        run: go build -o smbd-go .
         env:
           GOOS: linux
           GOARCH: amd64
@@ -95,7 +95,7 @@ jobs:
         shell: wsl-bash {0}
         run: |
           test "$(id -u)" != 0
-          install -m 700 smbd "$HOME/smbd"
+          install -m 700 smbd-go "$HOME/smbd-go"
           mkdir -m 700 "$HOME/share"
           printf 'server payload' >"$HOME/share/reply"
       - name: Map a drive with the Windows SMB client
@@ -105,16 +105,16 @@ jobs:
           $stage = 'WSL network setup'
           $password = [guid]::NewGuid().ToString('N')
           Write-Output "::add-mask::$password"
-          $log = Join-Path $env:RUNNER_TEMP 'smbd.log'
+          $log = Join-Path $env:RUNNER_TEMP 'smbd-go.log'
           try {
             # Use the native SMB port on the WSL VM. Only the temporary VM's
-            # port policy changes; smbd still starts and runs as smbtest.
+            # port policy changes; smbd-go still starts and runs as smbtest.
             wsl -u root -- sysctl -w net.ipv4.ip_unprivileged_port_start=445
             if ($LASTEXITCODE) { throw 'Could not open port 445 to the WSL service user' }
             $ip = ((wsl -u smbtest -- hostname -I).Trim() -split '\s+')[0]
             if ($ip -notmatch '^\d+\.\d+\.\d+\.\d+$') { throw "Expected a WSL IPv4 address, got '$ip'" }
             $stage = 'WSL daemon startup'
-            $server = Start-Process wsl.exe -ArgumentList "-u smbtest -- env SMBD_PASSWORD=$password /home/smbtest/smbd -debug -dir /home/smbtest/share -listen ${ip}:445" -PassThru -NoNewWindow -RedirectStandardError $log
+            $server = Start-Process wsl.exe -ArgumentList "-u smbtest -- env SMBD_PASSWORD=$password /home/smbtest/smbd-go -debug -dir /home/smbtest/share -listen ${ip}:445" -PassThru -NoNewWindow -RedirectStandardError $log
             $ready = $false
             for ($i = 0; $i -lt 30; $i++) {
               $tcp = [Net.Sockets.TcpClient]::new()

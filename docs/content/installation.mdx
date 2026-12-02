@@ -1,34 +1,34 @@
 ---
 title: Installation
-description: Install go-smbd from signed binary repositories or build it from source.
+description: Install smbd-go from signed binary repositories or build it from source.
 ---
 
-The repositories publish Linux packages for x86-64 and ARM64. Packages install `go-smbd` without starting it. After installing, [configure the server](../configuration/) as the user who owns the files.
+The repositories publish Linux packages for x86-64 and ARM64. Packages install `smbd-go` without starting it. After installing, [configure the server](../configuration/) as the user who owns the files.
 
-The [archive key](../go-smbd-archive-keyring.asc) and its [fingerprint](../go-smbd-archive-keyring.fingerprint) are shared across the repositories. Verify the fingerprint through a trusted channel before importing the key.
+The [archive key](../smbd-go-archive-keyring.asc) and its [fingerprint](../smbd-go-archive-keyring.fingerprint) are shared across the repositories. Verify the fingerprint through a trusted channel before importing the key.
 
 ```bash
-base=https://nexryai.github.io/go-smbd
+base=https://nexryai.github.io/smbd-go
 ```
 
 ## APT (Debian and Ubuntu)
 
 ```bash
 sudo install -d -m 0755 /etc/apt/keyrings
-curl -fsSL "$base/go-smbd-archive-keyring.asc" |
-  sudo tee /etc/apt/keyrings/go-smbd.asc >/dev/null
-printf 'deb [signed-by=/etc/apt/keyrings/go-smbd.asc] %s/apt stable main\n' "$base" |
-  sudo tee /etc/apt/sources.list.d/go-smbd.list
+curl -fsSL "$base/smbd-go-archive-keyring.asc" |
+  sudo tee /etc/apt/keyrings/smbd-go.asc >/dev/null
+printf 'deb [signed-by=/etc/apt/keyrings/smbd-go.asc] %s/apt stable main\n' "$base" |
+  sudo tee /etc/apt/sources.list.d/smbd-go.list
 sudo apt update
-sudo apt install go-smbd
+sudo apt install smbd-go
 ```
 
 ## DNF (Fedora)
 
 ```bash
-curl -fsSL "$base/dnf/go-smbd.repo" |
-  sudo tee /etc/yum.repos.d/go-smbd.repo
-sudo dnf install go-smbd
+curl -fsSL "$base/dnf/smbd-go.repo" |
+  sudo tee /etc/yum.repos.d/smbd-go.repo
+sudo dnf install smbd-go
 ```
 
 DNF verifies both the RPMs and the repository metadata.
@@ -36,23 +36,23 @@ DNF verifies both the RPMs and the repository metadata.
 ## pacman (Arch Linux and Arch Linux ARM)
 
 ```bash
-curl -fsSLO "$base/go-smbd-archive-keyring.asc"
-fingerprint=$(gpg --show-keys --with-colons go-smbd-archive-keyring.asc |
+curl -fsSLO "$base/smbd-go-archive-keyring.asc"
+fingerprint=$(gpg --show-keys --with-colons smbd-go-archive-keyring.asc |
   awk -F: '$1=="fpr" { print $10; exit }')
-sudo pacman-key --add go-smbd-archive-keyring.asc
+sudo pacman-key --add smbd-go-archive-keyring.asc
 sudo pacman-key --lsign-key "$fingerprint"
 ```
 
 Add this to `/etc/pacman.conf` and install during a full system upgrade:
 
 ```ini
-[go-smbd]
+[smbd-go]
 SigLevel = Required
-Server = https://nexryai.github.io/go-smbd/pacman/$arch
+Server = https://nexryai.github.io/smbd-go/pacman/$arch
 ```
 
 ```bash
-sudo pacman -Syu go-smbd
+sudo pacman -Syu smbd-go
 ```
 
 ## Gentoo binhost
@@ -60,22 +60,22 @@ sudo pacman -Syu go-smbd
 The binhost uses signed GPKG packages for the standard glibc stage3 profile. Use a matching Gentoo architecture, profile and `CHOST`. The signed overlay supplies the package metadata Portage uses to resolve the package.
 
 ```bash
-curl -fsSLO "$base/go-smbd-archive-keyring.asc"
-curl -fsSLO "$base/gentoo/go-smbd-overlay.tar.gz"
-curl -fsSLO "$base/gentoo/go-smbd-overlay.tar.gz.asc"
-gpg --import go-smbd-archive-keyring.asc
-gpg --verify go-smbd-overlay.tar.gz.asc go-smbd-overlay.tar.gz
-sudo install -d /var/db/repos/go-smbd /etc/portage/repos.conf
-sudo tar -xzf go-smbd-overlay.tar.gz -C /var/db/repos/go-smbd
-printf '[go-smbd]\nlocation = /var/db/repos/go-smbd\nauto-sync = no\n' |
-  sudo tee /etc/portage/repos.conf/go-smbd.conf
+curl -fsSLO "$base/smbd-go-archive-keyring.asc"
+curl -fsSLO "$base/gentoo/smbd-go-overlay.tar.gz"
+curl -fsSLO "$base/gentoo/smbd-go-overlay.tar.gz.asc"
+gpg --import smbd-go-archive-keyring.asc
+gpg --verify smbd-go-overlay.tar.gz.asc smbd-go-overlay.tar.gz
+sudo install -d /var/db/repos/smbd-go /etc/portage/repos.conf
+sudo tar -xzf smbd-go-overlay.tar.gz -C /var/db/repos/smbd-go
+printf '[smbd-go]\nlocation = /var/db/repos/smbd-go\nauto-sync = no\n' |
+  sudo tee /etc/portage/repos.conf/smbd-go.conf
 ```
 
 Import the key into the Portage package-verification keyring (default: `/etc/portage/gnupg`). Mark it trusted only after verifying its fingerprint:
 
 ```bash
 sudo getuto
-sudo gpg --homedir /etc/portage/gnupg --import go-smbd-archive-keyring.asc
+sudo gpg --homedir /etc/portage/gnupg --import smbd-go-archive-keyring.asc
 sudo gpg --homedir /etc/portage/gnupg --lsign-key YOUR_VERIFIED_FINGERPRINT
 ```
 
@@ -84,19 +84,19 @@ Set `arch` to `amd64` or `arm64`, then add the binhost and install:
 ```bash
 arch=amd64
 sudo install -d /etc/portage/binrepos.conf
-printf '[go-smbd]\npriority = 999\nsync-uri = %s/gentoo/%s/\nverify-signature = yes\n' "$base" "$arch" |
-  sudo tee /etc/portage/binrepos.conf/go-smbd.conf
-sudo emerge --getbinpkgonly --oneshot net-fs/go-smbd
+printf '[smbd-go]\npriority = 999\nsync-uri = %s/gentoo/%s/\nverify-signature = yes\n' "$base" "$arch" |
+  sudo tee /etc/portage/binrepos.conf/smbd-go.conf
+sudo emerge --getbinpkgonly --oneshot net-fs/smbd-go
 ```
 
-Before upgrading go-smbd, download, verify, and extract the current overlay again.
+Before upgrading smbd-go, download, verify, and extract the current overlay again.
 
 ## Build from source
 
 Use Go 1.26 or later on Linux or macOS:
 
 ```bash
-git clone https://github.com/nexryai/go-smbd.git
-cd go-smbd
-CGO_ENABLED=0 go build -o go-smbd .
+git clone https://github.com/nexryai/smbd-go.git
+cd smbd-go
+CGO_ENABLED=0 go build -o smbd-go .
 ```

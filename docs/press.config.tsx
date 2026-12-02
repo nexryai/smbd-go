@@ -5,9 +5,9 @@ import { createPress } from "@fumapress/astro/config";
 export default createPress(
   toFumadocsSource(await getCollection("docs"), await getCollection("meta")),
 ).config({
-  site: { name: "go-smbd" },
+  site: { name: "smbd-go" },
   ui: {
-    layoutProps: { githubUrl: "https://github.com/nexryai/go-smbd" },
+    layoutProps: { githubUrl: "https://github.com/nexryai/smbd-go" },
     renderPage(props) {
       return props.renderDefault({ layout: "notebook" });
     },

@@ -147,7 +147,7 @@ func (f *handle) fsInfo(class byte) ([]byte, error) {
 		le.PutUint32(data[12:], uint32(len(label)))
 		data = append(data, label...)
 	case wire.FileFsAttributeInformation:
-		name := encodeName("go-smbd")
+		name := encodeName("smbd-go")
 		data = le.AppendUint32(nil, 7)
 		data = le.AppendUint32(data, 255)
 		data = le.AppendUint32(data, uint32(len(name)))

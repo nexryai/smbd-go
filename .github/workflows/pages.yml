@@ -14,7 +14,7 @@ permissions:
 
 env:
   CGO_ENABLED: '0'
-  ARCHIVE_URL: https://nexryai.github.io/go-smbd
+  ARCHIVE_URL: https://nexryai.github.io/smbd-go
 
 jobs:
   prepare:
@@ -64,7 +64,7 @@ jobs:
         working-directory: docs
         env:
           DOCS_SITE_URL: https://nexryai.github.io
-          DOCS_BASE_PATH: /go-smbd
+          DOCS_BASE_PATH: /smbd-go
         run: |
           pnpm install --frozen-lockfile
           pnpm build
@@ -72,7 +72,7 @@ jobs:
           test -s dist/installation/index.html
           test -s dist/configuration/index.html
           test -s dist/api/search.json
-          grep -q '/go-smbd/_astro/' dist/index.html
+          grep -q '/smbd-go/_astro/' dist/index.html
       - uses: actions/upload-artifact@v7
         with:
           name: docs
@@ -108,15 +108,15 @@ jobs:
         run: |
           set -euo pipefail
           go test ./...
-          mkdir -p work/{deb,rpm,arch,gentoo} "work/go-smbd-$VERSION" out/{apt,dnf,pacman,gentoo}
+          mkdir -p work/{deb,rpm,arch,gentoo} "work/smbd-go-$VERSION" out/{apt,dnf,pacman,gentoo}
           for arch in amd64 arm64; do
-            mkdir -p "work/go-smbd-$VERSION/$arch"
+            mkdir -p "work/smbd-go-$VERSION/$arch"
             GOOS=linux GOARCH="$arch" go build -trimpath -buildvcs=false -ldflags='-s -w' \
-              -o "work/go-smbd-$VERSION/$arch/go-smbd" .
+              -o "work/smbd-go-$VERSION/$arch/smbd-go" .
           done
-          cp LICENSE NOTICE "work/go-smbd-$VERSION/"
-          install "work/go-smbd-$VERSION/$GO_ARCH/go-smbd" work/go-smbd
-          work/go-smbd -help
+          cp LICENSE NOTICE "work/smbd-go-$VERSION/"
+          install "work/smbd-go-$VERSION/$GO_ARCH/smbd-go" work/smbd-go
+          work/smbd-go -help
       - if: matrix.goarch == 'arm64'
         uses: docker/setup-qemu-action@v4
         with:
@@ -124,58 +124,58 @@ jobs:
       - name: Build DEB
         run: |
           set -euo pipefail
-          mkdir -p work/deb/DEBIAN work/deb/usr/share/doc/go-smbd
-          install -D -m 0755 work/go-smbd work/deb/usr/bin/go-smbd
-          install -m 0644 LICENSE work/deb/usr/share/doc/go-smbd/copyright
-          install -m 0644 NOTICE work/deb/usr/share/doc/go-smbd/NOTICE
+          mkdir -p work/deb/DEBIAN work/deb/usr/share/doc/smbd-go
+          install -D -m 0755 work/smbd-go work/deb/usr/bin/smbd-go
+          install -m 0644 LICENSE work/deb/usr/share/doc/smbd-go/copyright
+          install -m 0644 NOTICE work/deb/usr/share/doc/smbd-go/NOTICE
           cat > work/deb/DEBIAN/control <<EOF
-          Package: go-smbd
+          Package: smbd-go
           Version: $VERSION
           Architecture: $GO_ARCH
-          Maintainer: go-smbd maintainers <nexryai@users.noreply.github.com>
+          Maintainer: smbd-go maintainers <nexryai@users.noreply.github.com>
           Section: net
           Priority: optional
-          Homepage: https://github.com/nexryai/go-smbd
+          Homepage: https://github.com/nexryai/smbd-go
           Description: Unprivileged SMB3 file server
            Shares files under the permissions of the account that runs it.
           EOF
-          deb="out/apt/go-smbd_${VERSION}_${GO_ARCH}.deb"
+          deb="out/apt/smbd-go_${VERSION}_${GO_ARCH}.deb"
           dpkg-deb --root-owner-group --build work/deb "$deb"
           test "$(dpkg-deb -f "$deb" Architecture)" = "$GO_ARCH"
           dpkg-deb -x "$deb" work/check-deb
-          cmp work/go-smbd work/check-deb/usr/bin/go-smbd
+          cmp work/smbd-go work/check-deb/usr/bin/smbd-go
       - name: Build RPM
         run: |
           set -euo pipefail
           sudo apt-get update
           sudo apt-get install -y rpm
           rpmroot="$PWD/work/rpm"
-          cp work/go-smbd LICENSE NOTICE "$rpmroot/"
-          cat > "$rpmroot/go-smbd.spec" <<EOF
-          Name: go-smbd
+          cp work/smbd-go LICENSE NOTICE "$rpmroot/"
+          cat > "$rpmroot/smbd-go.spec" <<EOF
+          Name: smbd-go
           Version: $VERSION
           Release: 1
           Summary: Unprivileged SMB3 file server
           License: MIT
-          URL: https://github.com/nexryai/go-smbd
+          URL: https://github.com/nexryai/smbd-go
           %global debug_package %{nil}
           %description
           Shares files under the permissions of the account that runs it.
           %install
-          mkdir -p %{buildroot}%{_bindir} %{buildroot}%{_datadir}/licenses/go-smbd
-          install -m 0755 %{_sourcedir}/go-smbd %{buildroot}%{_bindir}/go-smbd
-          install -m 0644 %{_sourcedir}/LICENSE %{_sourcedir}/NOTICE %{buildroot}%{_datadir}/licenses/go-smbd/
+          mkdir -p %{buildroot}%{_bindir} %{buildroot}%{_datadir}/licenses/smbd-go
+          install -m 0755 %{_sourcedir}/smbd-go %{buildroot}%{_bindir}/smbd-go
+          install -m 0644 %{_sourcedir}/LICENSE %{_sourcedir}/NOTICE %{buildroot}%{_datadir}/licenses/smbd-go/
           %files
-          %{_bindir}/go-smbd
-          %{_datadir}/licenses/go-smbd/LICENSE
-          %{_datadir}/licenses/go-smbd/NOTICE
+          %{_bindir}/smbd-go
+          %{_datadir}/licenses/smbd-go/LICENSE
+          %{_datadir}/licenses/smbd-go/NOTICE
           EOF
           rpmbuild -bb --target "$LINUX_ARCH" --define "_topdir $rpmroot" \
             --define "_sourcedir $rpmroot" --define "_rpmdir $PWD/out/dnf" \
             --define "_builddir $PWD/work/build-rpm" \
-            --define "_buildrootdir $PWD/work/buildroot-rpm" "$rpmroot/go-smbd.spec"
+            --define "_buildrootdir $PWD/work/buildroot-rpm" "$rpmroot/smbd-go.spec"
           test "$(rpm -qp --qf '%{ARCH}' out/dnf/$LINUX_ARCH/*.rpm)" = "$LINUX_ARCH"
-          rpm -qpl out/dnf/$LINUX_ARCH/*.rpm | grep -Fx /usr/bin/go-smbd
+          rpm -qpl out/dnf/$LINUX_ARCH/*.rpm | grep -Fx /usr/bin/smbd-go
       - name: Build pacman packages
         if: matrix.goarch == 'amd64'
         run: |
@@ -185,21 +185,21 @@ jobs:
             arch=${pair##*:}
             dir="work/arch-$arch"
             mkdir -p "$dir"
-            cp "work/go-smbd-$VERSION/$goarch/go-smbd" "$dir/go-smbd"
+            cp "work/smbd-go-$VERSION/$goarch/smbd-go" "$dir/smbd-go"
             cp LICENSE NOTICE "$dir/"
             cat > "$dir/PKGBUILD" <<EOF
-          pkgname=go-smbd
+          pkgname=smbd-go
           pkgver=$VERSION
           pkgrel=1
           pkgdesc='Unprivileged SMB3 file server'
           arch=('$arch')
-          url='https://github.com/nexryai/go-smbd'
+          url='https://github.com/nexryai/smbd-go'
           license=('MIT')
           options=('!strip')
           package() {
-            install -Dm755 "\$startdir/go-smbd" "\$pkgdir/usr/bin/go-smbd"
-            install -Dm644 "\$startdir/LICENSE" "\$pkgdir/usr/share/licenses/go-smbd/LICENSE"
-            install -Dm644 "\$startdir/NOTICE" "\$pkgdir/usr/share/licenses/go-smbd/NOTICE"
+            install -Dm755 "\$startdir/smbd-go" "\$pkgdir/usr/bin/smbd-go"
+            install -Dm644 "\$startdir/LICENSE" "\$pkgdir/usr/share/licenses/smbd-go/LICENSE"
+            install -Dm644 "\$startdir/NOTICE" "\$pkgdir/usr/share/licenses/smbd-go/NOTICE"
           }
           EOF
             docker run --rm --platform linux/amd64 \
@@ -218,7 +218,7 @@ jobs:
                   exit 1
                 fi
                 bsdtar -xOf ./*.pkg.tar.zst .PKGINFO | grep -Fx "arch = $ARCH"
-                bsdtar -xOf ./*.pkg.tar.zst usr/bin/go-smbd | cmp - go-smbd
+                bsdtar -xOf ./*.pkg.tar.zst usr/bin/smbd-go | cmp - smbd-go
               '
             cp "$dir"/*.pkg.tar.zst out/pacman/
           done
@@ -230,16 +230,16 @@ jobs:
         run: |
           set -euo pipefail
           mkdir -p work/gentoo/{distfiles,binhost,tmp} \
-            work/gentoo/overlay/{metadata,profiles,net-fs/go-smbd}
-          printf 'go-smbd\n' > work/gentoo/overlay/profiles/repo_name
+            work/gentoo/overlay/{metadata,profiles,net-fs/smbd-go}
+          printf 'smbd-go\n' > work/gentoo/overlay/profiles/repo_name
           printf 'net-fs\n' > work/gentoo/overlay/profiles/categories
           printf 'masters = gentoo\nthin-manifests = true\n' > work/gentoo/overlay/metadata/layout.conf
-          tar --sort=name --mtime=@0 --owner=0 --group=0 --numeric-owner -C work -cf - "go-smbd-$VERSION" |
-            gzip -n > "work/gentoo/distfiles/go-smbd-$VERSION.tar.gz"
-          cat > "work/gentoo/overlay/net-fs/go-smbd/go-smbd-$VERSION.ebuild" <<EOF
+          tar --sort=name --mtime=@0 --owner=0 --group=0 --numeric-owner -C work -cf - "smbd-go-$VERSION" |
+            gzip -n > "work/gentoo/distfiles/smbd-go-$VERSION.tar.gz"
+          cat > "work/gentoo/overlay/net-fs/smbd-go/smbd-go-$VERSION.ebuild" <<EOF
           EAPI=8
           DESCRIPTION="Unprivileged SMB3 file server"
-          HOMEPAGE="https://github.com/nexryai/go-smbd"
+          HOMEPAGE="https://github.com/nexryai/smbd-go"
           SRC_URI="$ARCHIVE_URL/gentoo/distfiles/\${P}.tar.gz"
           LICENSE="MIT"
           SLOT="0"
@@ -247,7 +247,7 @@ jobs:
           RESTRICT="strip"
           src_compile() { :; }
           src_install() {
-            dobin "\${S}/\${ARCH}/go-smbd"
+            dobin "\${S}/\${ARCH}/smbd-go"
             dodoc LICENSE NOTICE
           }
           EOF
@@ -279,8 +279,8 @@ jobs:
           location = /var/db/repos/gentoo
           auto-sync = no
           EOF2
-              cat > /etc/portage/repos.conf/go-smbd.conf <<EOF2
-          [go-smbd]
+              cat > /etc/portage/repos.conf/smbd-go.conf <<EOF2
+          [smbd-go]
           location = /build/overlay
           masters = gentoo
           auto-sync = no
@@ -306,18 +306,18 @@ jobs:
           BINPKG_GPG_VERIFY_GPG_HOME="/build/gnupg"
           EOF2
               fi
-              ebuild "/build/overlay/net-fs/go-smbd/go-smbd-$VERSION.ebuild" manifest
-              emerge --oneshot --buildpkgonly "=net-fs/go-smbd-$VERSION" </dev/null
+              ebuild "/build/overlay/net-fs/smbd-go/smbd-go-$VERSION.ebuild" manifest
+              emerge --oneshot --buildpkgonly "=net-fs/smbd-go-$VERSION" </dev/null
               emaint binhost --fix
               emaint binhost --check
               if [[ "$PUBLISH" == true ]]; then
                 echo "FEATURES=\"\${FEATURES} binpkg-request-signature\"" >> /etc/portage/make.conf
               fi
-              emerge --oneshot --usepkgonly "=net-fs/go-smbd-$VERSION" </dev/null
-              /usr/bin/go-smbd -help >/dev/null 2>&1
+              emerge --oneshot --usepkgonly "=net-fs/smbd-go-$VERSION" </dev/null
+              /usr/bin/smbd-go -help >/dev/null 2>&1
             '
           cp -r work/gentoo/binhost work/gentoo/distfiles work/gentoo/overlay out/gentoo/
-          grep -Fx "CPV: net-fs/go-smbd-$VERSION" out/gentoo/binhost/Packages
+          grep -Fx "CPV: net-fs/smbd-go-$VERSION" out/gentoo/binhost/Packages
       - uses: actions/upload-artifact@v7
         with:
           name: packages-${{ matrix.goarch }}
@@ -370,14 +370,14 @@ jobs:
           (umask 077; printf '%s\n' "$ARCHIVE_PASSPHRASE" > "$passfile")
           unset ARCHIVE_PASSPHRASE
           sign=(gpg --batch --yes --pinentry-mode loopback --passphrase-file "$passfile" --local-user "$fingerprint")
-          gpg --batch --armor --export "$fingerprint" > public/go-smbd-archive-keyring.asc
-          printf '%s\n' "$fingerprint" > public/go-smbd-archive-keyring.fingerprint
+          gpg --batch --armor --export "$fingerprint" > public/smbd-go-archive-keyring.asc
+          printf '%s\n' "$fingerprint" > public/smbd-go-archive-keyring.fingerprint
           printf '%s\n' "$VERSION" > public/package-version.txt
-          mkdir -p public/apt/pool/main/g/go-smbd public/dnf public/gentoo public/pacman
+          mkdir -p public/apt/pool/main/g/smbd-go public/dnf public/gentoo public/pacman
           for arch in amd64 arm64; do
             case "$arch" in amd64) linux_arch=x86_64 ;; arm64) linux_arch=aarch64 ;; esac
             repo="artifacts/packages-$arch"
-            cp "$repo/apt/"*.deb public/apt/pool/main/g/go-smbd/
+            cp "$repo/apt/"*.deb public/apt/pool/main/g/smbd-go/
             mkdir -p "public/dnf/$linux_arch" "public/pacman/$linux_arch"
             cp "$repo/dnf/$linux_arch/"*.rpm "public/dnf/$linux_arch/"
             for pkg in "$repo"/pacman/*.pkg.tar.zst; do
@@ -402,14 +402,14 @@ jobs:
               gzip -n -9c "$dir/Packages" > "$dir/Packages.gz"
             done
             apt-ftparchive \
-              -o APT::FTPArchive::Release::Origin=go-smbd \
-              -o APT::FTPArchive::Release::Label=go-smbd \
+              -o APT::FTPArchive::Release::Origin=smbd-go \
+              -o APT::FTPArchive::Release::Label=smbd-go \
               -o APT::FTPArchive::Release::Suite=stable \
               -o APT::FTPArchive::Release::Codename=stable \
               -o APT::FTPArchive::Release::Architectures='amd64 arm64' \
               -o APT::FTPArchive::Release::Components=main \
-              release dists/stable > "$RUNNER_TEMP/go-smbd-Release"
-            mv "$RUNNER_TEMP/go-smbd-Release" dists/stable/Release
+              release dists/stable > "$RUNNER_TEMP/smbd-go-Release"
+            mv "$RUNNER_TEMP/smbd-go-Release" dists/stable/Release
             "${sign[@]}" --clearsign -o dists/stable/InRelease dists/stable/Release
             "${sign[@]}" --armor --detach-sign -o dists/stable/Release.gpg dists/stable/Release
             gpg --batch --verify dists/stable/InRelease
@@ -417,7 +417,7 @@ jobs:
           docker run --rm \
             -e ARCHIVE_KEY -e ARCHIVE_PASSPHRASE \
             -v "$PWD/public/dnf:/repo" \
-            -v "$PWD/public/go-smbd-archive-keyring.asc:/keyring.asc:ro" \
+            -v "$PWD/public/smbd-go-archive-keyring.asc:/keyring.asc:ro" \
             fedora:latest bash -euc '
               dnf install -y --setopt=install_weak_deps=False gnupg2 rpm-sign createrepo_c
               export GNUPGHOME=$(mktemp -d)
@@ -441,14 +441,14 @@ jobs:
               rpm --import /keyring.asc
               for pkg in /repo/*/*.rpm; do rpmkeys --checksig "$pkg"; done
             '
-          cat > public/dnf/go-smbd.repo <<EOF
-          [go-smbd]
-          name=go-smbd
+          cat > public/dnf/smbd-go.repo <<EOF
+          [smbd-go]
+          name=smbd-go
           baseurl=$ARCHIVE_URL/dnf/\$basearch/
           enabled=1
           gpgcheck=1
           repo_gpgcheck=1
-          gpgkey=$ARCHIVE_URL/go-smbd-archive-keyring.asc
+          gpgkey=$ARCHIVE_URL/smbd-go-archive-keyring.asc
           EOF
           for dir in public/pacman/*/; do
             for pkg in "$dir"*.pkg.tar.zst; do
@@ -456,19 +456,19 @@ jobs:
             done
             docker run --rm --user "$(id -u):$(id -g)" \
               -v "$PWD/$dir:/repo" -w /repo archlinux:base \
-              bash -euc 'repo-add go-smbd.db.tar.gz ./*.pkg.tar.zst'
+              bash -euc 'repo-add smbd-go.db.tar.gz ./*.pkg.tar.zst'
             for name in db files; do
-              rm -f "$dir/go-smbd.$name" "$dir/go-smbd.$name.sig" "$dir/go-smbd.$name.tar.gz.old"
-              cp "$dir/go-smbd.$name.tar.gz" "$dir/go-smbd.$name"
-              "${sign[@]}" --detach-sign "$dir/go-smbd.$name.tar.gz"
-              cp "$dir/go-smbd.$name.tar.gz.sig" "$dir/go-smbd.$name.sig"
+              rm -f "$dir/smbd-go.$name" "$dir/smbd-go.$name.sig" "$dir/smbd-go.$name.tar.gz.old"
+              cp "$dir/smbd-go.$name.tar.gz" "$dir/smbd-go.$name"
+              "${sign[@]}" --detach-sign "$dir/smbd-go.$name.tar.gz"
+              cp "$dir/smbd-go.$name.tar.gz.sig" "$dir/smbd-go.$name.sig"
             done
           done
           gentoo=artifacts/packages-amd64/gentoo
           cp -r "$gentoo/distfiles" public/gentoo/
-          tar -czf public/gentoo/go-smbd-overlay.tar.gz -C "$gentoo/overlay" .
-          "${sign[@]}" --armor --detach-sign public/gentoo/go-smbd-overlay.tar.gz
-          gpg --batch --verify public/gentoo/go-smbd-overlay.tar.gz.asc public/gentoo/go-smbd-overlay.tar.gz
+          tar -czf public/gentoo/smbd-go-overlay.tar.gz -C "$gentoo/overlay" .
+          "${sign[@]}" --armor --detach-sign public/gentoo/smbd-go-overlay.tar.gz
+          gpg --batch --verify public/gentoo/smbd-go-overlay.tar.gz.asc public/gentoo/smbd-go-overlay.tar.gz
           test -s public/gentoo/amd64/Packages
           test -s public/gentoo/arm64/Packages
           if find public -type l -print | grep .; then

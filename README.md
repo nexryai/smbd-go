@@ -1,17 +1,17 @@
-# go-smbd
+# smbd-go
 
-go-smbd is a small Go SMB3 file server. Run it as the user whose files you want to share. Each instance serves one OS account and can export multiple shares. The daemon runs on Linux and macOS and refuses to start as root.
+smbd-go is a small Go SMB3 file server. Run it as the user whose files you want to share. Each instance serves one OS account and can export multiple shares. The daemon runs on Linux and macOS and refuses to start as root.
 
 ## Quick start
 
 Build with Go 1.26 or later. The SMB username is your OS username (`id -un`); set a separate SMB password.
 
 ```bash
-CGO_ENABLED=0 go build -o go-smbd .
+CGO_ENABLED=0 go build -o smbd-go .
 mkdir -p "$HOME/share"
 read -rsp 'SMB password: ' SMBD_PASSWORD; echo
 export SMBD_PASSWORD
-./go-smbd -dir "$HOME/share" -share files
+./smbd-go -dir "$HOME/share" -share files
 ```
 
 To mount from the same Linux host (the mount helper prompts for the SMB password):
@@ -26,11 +26,11 @@ The default listener is `127.0.0.1:1445`. To serve other hosts, bind to the IP a
 
 ## Install a package
 
-Prebuilt packages are available from the [go-smbd documentation](https://nexryai.github.io/go-smbd/installation/), which covers signed APT, DNF, pacman, and Gentoo binhost repositories for x86-64 and ARM64. The packages do not start a service; run `go-smbd` as the user who owns the files.
+Prebuilt packages are available from the [smbd-go documentation](https://nexryai.github.io/smbd-go/installation/), which covers signed APT, DNF, pacman, and Gentoo binhost repositories for x86-64 and ARM64. The packages do not start a service; run `smbd-go` as the user who owns the files.
 
 ## Configure multiple shares
 
-Save the following as `~/.config/smbd.yaml` and run `./go-smbd` without `-dir`:
+Save the following as `~/.config/smbd.yaml` and run `./smbd-go` without `-dir`:
 
 ```yaml
 listen: "127.0.0.1:1445"

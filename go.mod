@@ -1,4 +1,4 @@
-module github.com/nexryai/go-smbd
+module github.com/nexryai/smbd-go
 
 go 1.26.0
 
