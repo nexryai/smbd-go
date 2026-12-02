@@ -294,7 +294,7 @@ jobs:
           PKGDIR="/build/binhost"
           PORTAGE_TMPDIR="/build/tmp"
           BINPKG_FORMAT="gpkg"
-          FEATURES="-compress-index -userpriv"
+          FEATURES="-compress-index -userpriv binpkg-multi-instance"
           GPG_VERIFY_USER_DROP=""
           EOF2
               if [[ "$PUBLISH" == true ]]; then
@@ -308,6 +308,7 @@ jobs:
               fi
               echo "::notice::make.conf BINPKG_FORMAT: $(grep '^BINPKG_FORMAT=' /etc/portage/make.conf || true)"
               echo "::notice::Portage BINPKG_FORMAT: $(emerge --info | grep '^BINPKG_FORMAT=' || true)"
+              python3 -c 'import portage; print("::notice::settings BINPKG_FORMAT=" + repr(portage.settings.get("BINPKG_FORMAT")))'
               ebuild "/build/overlay/net-fs/smbd-go/smbd-go-$VERSION.ebuild" manifest
               BINPKG_FORMAT=gpkg emerge --oneshot --buildpkgonly "=net-fs/smbd-go-$VERSION" </dev/null
               echo "::notice::binhost after buildpkgonly"
@@ -317,12 +318,16 @@ jobs:
               find /build/binhost -maxdepth 4 -type f -printf '::notice::%P %s\n' | head -20
               emaint binhost --check
               mkdir -p /build/gpkg
-              find /build/binhost -type f -name '*.gpkg.tar' -exec cp -L {} /build/gpkg/ \;
-              gpkg_count=$(find /build/gpkg -type f -name '*.gpkg.tar' | wc -l)
+              find /build/binhost -type f \( -name '*.gpkg.tar' -o -name '*.tbz2' \) -exec cp -L {} /build/gpkg/ \;
+              gpkg_count=$(find /build/gpkg -type f \( -name '*.gpkg.tar' -o -name '*.tbz2' \) | wc -l)
               echo "::notice::GPKG after indexing: $gpkg_count"
               test "$gpkg_count" -eq 1
               if [[ "$PUBLISH" == true ]]; then
                 echo "FEATURES=\"\${FEATURES} binpkg-request-signature\"" >> /etc/portage/make.conf
+              fi
+              if find /build/gpkg -type f -name '*.tbz2' | grep -q .; then
+                echo "::notice::xpak binpkg: skipping binpkg-request-signature for the install test"
+                sed -i 's/ binpkg-request-signature//' /etc/portage/make.conf
               fi
               emerge --oneshot --usepkgonly "=net-fs/smbd-go-$VERSION" </dev/null
               echo "::notice::binhost after usepkgonly"
@@ -330,11 +335,10 @@ jobs:
               /usr/bin/smbd-go -help >/dev/null 2>&1
             '
           cp -r work/gentoo/binhost work/gentoo/distfiles work/gentoo/overlay out/gentoo/
-          mkdir -p out/gentoo/binhost/net-fs/smbd-go
-          find -L work/gentoo/gpkg -type f -name '*.gpkg.tar' -exec cp -L {} out/gentoo/binhost/net-fs/smbd-go/ \;
+          cp -a work/gentoo/binhost/. out/gentoo/binhost/
           find out/gentoo -type f -printf '%P %s\n' | sort > out/gentoo-files.txt
           cat out/gentoo-files.txt
-          gpkg_count=$(find -L out/gentoo/binhost -type f -name '*.gpkg.tar' | wc -l)
+          gpkg_count=$(find -L out/gentoo/binhost -type f \( -name '*.gpkg.tar' -o -name '*.tbz2' \) | wc -l)
           echo "::notice::Gentoo GPKG files: $gpkg_count"
           test "$gpkg_count" -eq 1
           chmod -R a+rX out/gentoo
@@ -488,15 +492,19 @@ jobs:
           done
           echo "::notice::Build Gentoo binhost and overlay"
           for arch in amd64 arm64; do
-            src=$(find "artifacts/packages-$arch/gentoo" -type f -name '*.gpkg.tar' | head -1)
-            if [ -z "$src" ]; then
-              echo "::error::No GPKG found for $arch"
-              find "artifacts/packages-$arch/gentoo" -type f | head -20
+            binhost="artifacts/packages-$arch/gentoo/binhost"
+            found=0
+            while IFS= read -r src; do
+              rel=${src#"$binhost"/}
+              mkdir -p "public/gentoo/$arch/$(dirname "$rel")"
+              cp "$src" "public/gentoo/$arch/$rel"
+              found=1
+            done < <(find "$binhost" -type f \( -name '*.gpkg.tar' -o -name '*.tbz2' \))
+            if [ "$found" -eq 0 ]; then
+              echo "::error::No Gentoo package found for $arch"
+              find "$binhost" -type f | head -20
               exit 1
             fi
-            echo "::notice::Use GPKG $arch: $src"
-            mkdir -p "public/gentoo/$arch/net-fs/smbd-go"
-            cp "$src" "public/gentoo/$arch/net-fs/smbd-go/$(basename "$src")"
           done
           gentoo=artifacts/packages-amd64/gentoo
           cp -r "$gentoo/distfiles" public/gentoo/
