@@ -134,7 +134,7 @@ func (s *session) process(frame []byte) ([]byte, error) {
 			reply, err = s.dispatch(&h, msg, &lastID)
 		}
 		h.Status = status(err)
-		if err != nil && h.Status != wire.StatusMoreProcessingRequired {
+		if err != nil && len(reply) == 0 {
 			reply = (&wire.ErrorResponse{}).Append(header())
 		}
 		h.Flags = wire.FlagServerToRedir | (h.Flags & wire.FlagRelatedOps)
@@ -261,7 +261,11 @@ func (s *session) dispatch(h *wire.Header, msg []byte, lastID *[16]byte) ([]byte
 		if s.dialect == 0 || s.signer != nil || h.SessionId != s.id || req.Parse(msg) != nil {
 			return nil, nt(wire.StatusInvalidParameter)
 		}
-		res, err := s.auth.Accept(context.Background(), req.SecurityBuffer)
+		tokenIn, err := authenticationToken(req.SecurityBuffer)
+		if err != nil {
+			return nil, nt(wire.StatusInvalidParameter)
+		}
+		res, err := s.auth.Accept(context.Background(), tokenIn)
 		if err != nil {
 			return nil, nt(wire.StatusLogonFailure)
 		}
@@ -275,7 +279,7 @@ func (s *session) dispatch(h *wire.Header, msg []byte, lastID *[16]byte) ([]byte
 		if bytes.HasPrefix(req.SecurityBuffer, []byte("NTLMSSP\x00")) {
 			token = nil
 			if res.Identity == nil {
-				token, err = ntlmssp.UnwrapSPNEGOToken(res.OutputToken)
+				token, err = authenticationToken(res.OutputToken)
 				if err != nil {
 					return nil, err
 				}
