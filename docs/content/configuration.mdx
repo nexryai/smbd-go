@@ -1,0 +1,49 @@
+---
+title: Configuration
+description: Share directories as an unprivileged user and connect with an SMB3 client.
+---
+
+## Run as the share owner
+
+Create the backing directories before starting the server. One instance listens on `127.0.0.1:1445` by default. It refuses to start as root.
+
+```bash
+mkdir -p "$HOME/share" "$HOME/archive" "$HOME/.config"
+```
+
+Save this as `~/.config/smbd.yaml`:
+
+```yaml
+listen: "127.0.0.1:1445"
+shares:
+  files: "~/share"
+  archive: "~/archive"
+```
+
+The `~/` prefix expands to the service user's home. Other relative paths are resolved from the configuration file's directory. Use `-config` for a different file, `-listen` to override the address, or `-dir "$HOME/share" -share files` for a single share.
+
+```bash
+read -rsp 'SMB password: ' SMBD_PASSWORD; echo
+export SMBD_PASSWORD
+go-smbd
+```
+
+Sign in with the server account name (`id -un` on the server) and the SMB password you set. The package does not start a system service.
+
+## Connect from a client
+
+From the same Linux host with `cifs-utils` installed:
+
+```bash
+sudo mkdir -p /mnt/files
+sudo mount -t cifs //127.0.0.1/files /mnt/files \
+  -o "port=1445,vers=3.1.1,username=$(id -un),uid=$(id -u),gid=$(id -g)"
+```
+
+On macOS, use `smb://127.0.0.1:1445/files` in Finder. On Windows, use `\\SERVER\files` if the server is reachable on TCP 445. Windows versions that support alternate SMB ports can use PowerShell's `New-SmbMapping -RemotePath '\\SERVER\files' -TcpPort 1445`. For a remote client, first set the server's listener to a reachable IP address.
+
+To list the shares on a local server:
+
+```bash
+smbclient -L 127.0.0.1 -p 1445 -U "$(id -un)"
+```

@@ -24,6 +24,10 @@ sudo mount -t cifs //127.0.0.1/files /mnt/files \
 
 The default listener is `127.0.0.1:1445`. To serve other hosts, bind to the IP address of the appropriate interface. To serve multiple OS users, run a separate instance under each account, with its own listener.
 
+## Install a package
+
+Prebuilt packages are available from the [go-smbd documentation](https://nexryai.github.io/go-smbd/installation/), which covers signed APT, DNF, pacman, and Gentoo binhost repositories for x86-64 and ARM64. The packages do not start a service; run `go-smbd` as the user who owns the files.
+
 ## Configure multiple shares
 
 Save the following as `~/.config/smbd.yaml` and run `./go-smbd` without `-dir`:

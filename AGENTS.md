@@ -25,6 +25,15 @@
 | `auth.c`: `ksmbd_build_ntlmssp_challenge_blob` | NTLMv2 のチャレンジで NetBIOS・DNS のターゲット属性を返す。 |
 | `vfs.c`: `ksmbd_vfs_rename` | 共有の範囲内で改名し、上書き禁止時は OS のアトミックな操作を使う。 |
 
+## パッケージとドキュメント
+
+- `docs/` は Astro と Fumapress のドキュメントで、`https://nexryai.github.io/go-smbd/` をルートに公開する。パッケージリポジトリも同じ Pages サイトに置く。
+- `.github/workflows/pages.yml` がドキュメントのビルド、DEB / RPM / pacman / Gentoo GPKG のビルド、署名、Pages へのデプロイを担当する。このリポジトリにパッケージ用のシェルスクリプトは置かず、手順はワークフローの YAML に書く。
+- `main` への push と pull request では `0.0.0` として全パッケージをビルド・検証するが、Pages へは公開しない。`vMAJOR.MINOR.PATCH` タグを push したときだけ、署名鍵を使って公開する。
+- GitHub Actions のシークレット `PACKAGE_GPG_PRIVATE_KEY` に ASCII-armored の秘密鍵、必要なら `PACKAGE_GPG_PASSPHRASE` にパスフレーズを登録する。公開鍵は Pages の `go-smbd-archive-keyring.asc`、指紋は `go-smbd-archive-keyring.fingerprint` に出力される。
+- Pages はリポジトリ設定で Source を「GitHub Actions」にしておく。`configure-pages` の自動有効化は `GITHUB_TOKEN` では行えない。
+- 公開済みより古いバージョンのタグは Pages を置き換えないようワークフローで拒否する。公開した鍵はローテーションしない前提で、漏えい時は新しい鍵とリポジトリの移行が必要になる。
+
 ## テスト
 
 ローカルでは `CGO_ENABLED=0 go test ./...` を実行する。[ネイティブクライアントのワークフロー](.github/workflows/smb.yml) は Linux の CIFS、macOS の `mount_smbfs`、Windows の `net use` で共有をマウントし、読み書きした内容をクライアントと共有元の両方で確認する。Windows ジョブではサーバーを WSL 上で動かす。Linux ジョブでは `smbclient` で設定した両方の共有を列挙できることも確認する。
