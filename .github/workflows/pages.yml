@@ -498,7 +498,7 @@ jobs:
               mkdir -p "public/gentoo/$arch/$(dirname "$rel")"
               cp "$src" "public/gentoo/$arch/$rel"
               found=1
-            done < <(find "$binhost" -type f \( -name '*.gpkg.tar' -o -name '*.tbz2' -o -name '*.xpak' \))
+            done < <(find "$binhost" -type f \( -name '*.gpkg.tar' -o -name '*.tbz2' -o -name '*.xpak' -o -name '*.sig' \))
             if [ "$found" -eq 0 ]; then
               echo "::error::No Gentoo package found for $arch"
               find "$binhost" -type f | head -20
