@@ -132,7 +132,7 @@ func (t *fileTree) create(ctx *compoundContext, pkt []byte) error {
 		if !fileExists {
 			log.Debugf("Open: doesn't exist: %s", r.Name())
 			rsp := new(ErrorResponse)
-			PrepareResponse(&rsp.PacketHeader, pkt, uint32(STATUS_NO_SUCH_FILE))
+			PrepareResponse(&rsp.PacketHeader, pkt, uint32(STATUS_OBJECT_NAME_NOT_FOUND))
 			return c.sendPacket(rsp, &t.treeConn, ctx)
 		}
 	case FILE_CREATE:

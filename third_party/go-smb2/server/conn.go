@@ -190,7 +190,13 @@ func (conn *conn) encodePacket(req Packet, tc *treeConn, ctx context.Context) ([
 		}
 	}
 
-	pkt := make([]byte, req.Size())
+	// NextCommand includes the alignment bytes. They are part of the
+	// signed message, even though they are outside the response body.
+	size := req.Size()
+	if int(hdr.NextCommand) > size {
+		size = int(hdr.NextCommand)
+	}
+	pkt := make([]byte, size)
 
 	req.Encode(pkt)
 

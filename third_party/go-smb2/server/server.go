@@ -664,15 +664,20 @@ func (n *ServerNegotiator) negotiate(conn *conn, pkt []byte) error {
 		return &InvalidResponseError{"broken negotiate response format"}
 	}
 
-	n.SpecifiedDialect = uint16(SMB2)
+	n.SpecifiedDialect = UnknownSMB
 	for _, d := range r.Dialects() {
-		if d > n.SpecifiedDialect && d <= SMB311 {
+		if (d == SMB300 || d == SMB302 || d == SMB311 || d == SMB2) && d > n.SpecifiedDialect {
 			n.SpecifiedDialect = d
 		}
 	}
 
 	if n.SpecifiedDialect == SMB2 {
-		n.SpecifiedDialect = SMB210
+		rsp, err := n.makeResponse(conn)
+		if err != nil {
+			return err
+		}
+		PrepareResponse(&rsp.PacketHeader, pkt, 0)
+		return conn.sendPacket(rsp, nil, nil)
 	}
 
 	if n.SpecifiedDialect == UnknownSMB {
