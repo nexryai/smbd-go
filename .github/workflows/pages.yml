@@ -306,8 +306,10 @@ jobs:
           BINPKG_GPG_VERIFY_GPG_HOME="/build/gnupg"
           EOF2
               fi
+              echo "::notice::make.conf BINPKG_FORMAT: $(grep '^BINPKG_FORMAT=' /etc/portage/make.conf || true)"
+              echo "::notice::Portage BINPKG_FORMAT: $(emerge --info | grep '^BINPKG_FORMAT=' || true)"
               ebuild "/build/overlay/net-fs/smbd-go/smbd-go-$VERSION.ebuild" manifest
-              emerge --oneshot --buildpkgonly "=net-fs/smbd-go-$VERSION" </dev/null
+              BINPKG_FORMAT=gpkg emerge --oneshot --buildpkgonly "=net-fs/smbd-go-$VERSION" </dev/null
               echo "::notice::binhost after buildpkgonly"
               find /build/binhost -maxdepth 4 -type f -printf '::notice::%P %s\n' | head -20
               emaint binhost --fix
