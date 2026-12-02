@@ -1,0 +1,113 @@
+name: SMB native clients
+on: [push, pull_request, workflow_dispatch]
+
+permissions:
+  contents: read
+
+env:
+  CGO_ENABLED: '0'
+
+jobs:
+  unix:
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-24.04, macos-15]
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-go@v5
+        with:
+          go-version-file: go.mod
+      - run: go test ./... && go vet ./... && go build -o "$RUNNER_TEMP/smbd" .
+      - if: runner.os == 'Linux'
+        run: sudo apt-get update && sudo apt-get install -y cifs-utils
+      - name: Mount with the native client and exercise the share
+        shell: bash
+        run: |
+          set -euo pipefail
+          export SMBD_PASSWORD="$(openssl rand -hex 16)"
+          src="$RUNNER_TEMP/share"
+          mnt="$RUNNER_TEMP/mount"
+          mkdir "$src" "$mnt"
+          "$RUNNER_TEMP/smbd" -dir "$src" >"$RUNNER_TEMP/server.log" 2>&1 &
+          pid=$!
+          trap 'kill "$pid" || true; cat "$RUNNER_TEMP/server.log"' EXIT
+          for i in {1..50}; do
+            nc -z 127.0.0.1 1445 && break
+            kill -0 "$pid"; sleep 0.2
+          done
+          if [[ $RUNNER_OS == Linux ]]; then
+            sudo mount -t cifs //127.0.0.1/files "$mnt" \
+              -o "vers=3.1.1,port=1445,username=$(id -un),password=$SMBD_PASSWORD,uid=$(id -u),gid=$(id -g)"
+          else
+            mount_smbfs -N "//$(id -un):$SMBD_PASSWORD@127.0.0.1:1445/files" "$mnt"
+            smbutil statshares -m "$mnt" | grep -E 'SMB_VERSION[[:space:]]+SMB_3'
+          fi
+          mkdir "$mnt/sub"
+          printf 'SMB client payload\n' >"$mnt/sub/first"
+          mv "$mnt/sub/first" "$mnt/sub/renamed"
+          cmp "$mnt/sub/renamed" "$src/sub/renamed"
+          printf 'server payload\n' >"$src/reply"
+          cmp "$mnt/reply" "$src/reply"
+          rm "$mnt/sub/renamed"
+          rmdir "$mnt/sub"
+          test ! -e "$src/sub"
+          if [[ $RUNNER_OS == Linux ]]; then sudo umount "$mnt"; else umount "$mnt"; fi
+
+  windows:
+    runs-on: windows-2025
+    timeout-minutes: 25
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-go@v5
+        with:
+          go-version-file: go.mod
+      - name: Build the Linux daemon for WSL
+        run: go build -o smbd .
+        env:
+          GOOS: linux
+          GOARCH: amd64
+      - uses: Vampire/setup-wsl@v7
+        with:
+          distribution: Ubuntu-24.04
+          wsl-shell-user: smbtest
+          wsl-version: 2
+          set-as-default: 'true'
+      - name: Install daemon and create private backing directory
+        shell: wsl-bash {0}
+        run: |
+          test "$(id -u)" != 0
+          install -m 700 smbd "$HOME/smbd"
+          mkdir -m 700 "$HOME/share"
+          printf 'server payload' >"$HOME/share/reply"
+      - name: Map a drive with the Windows SMB client
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $ip = ((wsl -u smbtest -- hostname -I).Trim() -split '\s+')[0]
+          $password = [guid]::NewGuid().ToString('N')
+          $server = Start-Process wsl -ArgumentList "-u smbtest -- env SMBD_PASSWORD=$password /home/smbtest/smbd -dir /home/smbtest/share -listen ${ip}:1445" -PassThru -NoNewWindow
+          try {
+            for ($i = 0; $i -lt 30; $i++) {
+              $tcp = [Net.Sockets.TcpClient]::new()
+              try { $tcp.Connect($ip, 1445); break }
+              catch { if ($server.HasExited) { throw }; Start-Sleep -Milliseconds 500 }
+              finally { $tcp.Dispose() }
+            }
+            New-SmbMapping -LocalPath S: -RemotePath "\\$ip\files" -UserName smbtest -Password $password -TcpPort 1445 -Persistent $false
+            try {
+              if (-not (Get-SmbConnection | Where-Object { $_.ShareName -eq 'files' -and $_.Dialect -like '3.*' })) { throw 'Expected an SMB3 session' }
+              if ([IO.File]::ReadAllText('S:\reply') -cne 'server payload') { throw 'Server payload mismatch' }
+              New-Item -Type Directory S:\sub
+              [IO.File]::WriteAllText('S:\sub\first', 'Windows payload')
+              Rename-Item S:\sub\first renamed
+              if ([IO.File]::ReadAllText('S:\sub\renamed') -cne 'Windows payload') { throw 'Read mismatch' }
+              if ((wsl -u smbtest -- cat /home/smbtest/share/sub/renamed) -cne 'Windows payload') { throw 'Backing file mismatch' }
+              Remove-Item S:\sub\renamed
+              Remove-Item S:\sub
+              wsl -u smbtest -- test ! -e /home/smbtest/share/sub
+              if ($LASTEXITCODE) { throw 'Backing directory still exists' }
+            } finally { Remove-SmbMapping -LocalPath S: -Force }
+          } finally { wsl --shutdown }
