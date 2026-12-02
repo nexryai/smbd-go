@@ -317,14 +317,14 @@ jobs:
               find /build/binhost -maxdepth 4 -type f -printf '::notice::%P %s\n' | head -20
               emaint binhost --check
               mkdir -p /build/gpkg
-              find /build/binhost -type f \( -name '*.gpkg.tar' -o -name '*.tbz2' \) -exec cp -L {} /build/gpkg/ \;
-              gpkg_count=$(find /build/gpkg -type f \( -name '*.gpkg.tar' -o -name '*.tbz2' \) | wc -l)
+              find /build/binhost -type f \( -name '*.gpkg.tar' -o -name '*.tbz2' -o -name '*.xpak' \) -exec cp -L {} /build/gpkg/ \;
+              gpkg_count=$(find /build/gpkg -type f \( -name '*.gpkg.tar' -o -name '*.tbz2' -o -name '*.xpak' \) | wc -l)
               echo "::notice::GPKG after indexing: $gpkg_count"
               test "$gpkg_count" -eq 1
               if [[ "$PUBLISH" == true ]]; then
                 echo "FEATURES=\"\${FEATURES} binpkg-request-signature\"" >> /etc/portage/make.conf
               fi
-              if find /build/gpkg -type f -name '*.tbz2' | grep -q .; then
+              if find /build/gpkg -type f \( -name '*.tbz2' -o -name '*.xpak' \) | grep -q .; then
                 echo "::notice::xpak binpkg: skipping binpkg-request-signature for the install test"
                 sed -i 's/ binpkg-request-signature//' /etc/portage/make.conf
               fi
@@ -337,7 +337,7 @@ jobs:
           cp -a work/gentoo/binhost/. out/gentoo/binhost/
           find out/gentoo -type f -printf '%P %s\n' | sort > out/gentoo-files.txt
           cat out/gentoo-files.txt
-          gpkg_count=$(find -L out/gentoo/binhost -type f \( -name '*.gpkg.tar' -o -name '*.tbz2' \) | wc -l)
+          gpkg_count=$(find -L out/gentoo/binhost -type f \( -name '*.gpkg.tar' -o -name '*.tbz2' -o -name '*.xpak' \) | wc -l)
           echo "::notice::Gentoo GPKG files: $gpkg_count"
           test "$gpkg_count" -eq 1
           chmod -R a+rX out/gentoo
@@ -498,7 +498,7 @@ jobs:
               mkdir -p "public/gentoo/$arch/$(dirname "$rel")"
               cp "$src" "public/gentoo/$arch/$rel"
               found=1
-            done < <(find "$binhost" -type f \( -name '*.gpkg.tar' -o -name '*.tbz2' \))
+            done < <(find "$binhost" -type f \( -name '*.gpkg.tar' -o -name '*.tbz2' -o -name '*.xpak' \))
             if [ "$found" -eq 0 ]; then
               echo "::error::No Gentoo package found for $arch"
               find "$binhost" -type f | head -20
