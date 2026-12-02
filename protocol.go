@@ -36,8 +36,10 @@ type session struct {
 	negotiatedHash [64]byte
 	signingContext bool
 	id             uint64
-	tree           bool
+	trees          map[uint32]int
+	nextTree       uint32
 	files          map[[16]byte]*handle
+	pipes          map[[16]byte]*rpcPipe
 }
 
 func decodeName(b []byte) string {
@@ -312,29 +314,42 @@ func (s *session) dispatch(h *wire.Header, msg []byte, lastID *[16]byte) ([]byte
 			return nil, nt(wire.StatusInvalidParameter)
 		}
 		parts := strings.Split(strings.TrimPrefix(decodeName(r.Path), `\\`), `\`)
-		if len(parts) != 2 || !strings.EqualFold(parts[1], s.share) {
+		if len(parts) != 2 {
 			return nil, nt(wire.StatusBadNetworkName)
 		}
-		s.tree = true
-		h.TreeId = 1
-		return (&wire.TreeConnectResponse{ShareType: wire.ShareTypeDisk, MaximalAccess: 0x1f01ff}).Append(header()), nil
+		if strings.EqualFold(parts[1], "IPC$") {
+			h.TreeId = s.addTree(-1)
+			return (&wire.TreeConnectResponse{ShareType: wire.ShareTypePipe, MaximalAccess: 0x1f01ff}).Append(header()), nil
+		}
+		for i, sh := range s.shares {
+			if strings.EqualFold(parts[1], sh.name) {
+				h.TreeId = s.addTree(i)
+				return (&wire.TreeConnectResponse{ShareType: wire.ShareTypeDisk, MaximalAccess: 0x1f01ff}).Append(header()), nil
+			}
+		}
+		return nil, nt(wire.StatusBadNetworkName)
 	case wire.CmdLogoff:
-		s.closeFiles()
-		s.tree = false
+		s.closeFiles(0)
+		clear(s.trees)
+		clear(s.pipes)
 		return wire.LogoffResponse{}.Append(header()), nil
 	case wire.CmdEcho:
 		return wire.FlushResponseAppend(header()), nil
 	}
-	if !s.tree || h.TreeId != 1 {
+	shareIndex, ok := s.trees[h.TreeId]
+	if !ok {
 		return nil, nt(wire.StatusNetworkNameDeleted)
+	}
+	if shareIndex < 0 {
+		return s.pipeCommand(h, msg, lastID)
 	}
 	switch h.Command {
 	case wire.CmdTreeDisconnect:
-		s.closeFiles()
-		s.tree = false
+		s.closeFiles(h.TreeId)
+		delete(s.trees, h.TreeId)
 		return wire.TreeDisconnectResponse{}.Append(header()), nil
 	case wire.CmdCreate:
-		return s.create(msg, lastID)
+		return s.create(msg, lastID, h.TreeId, s.shares[shareIndex].root)
 	case wire.CmdIoctl:
 		var r wire.IoctlRequest
 		if r.Parse(msg) != nil {
@@ -347,15 +362,23 @@ func (s *session) dispatch(h *wire.Header, msg []byte, lastID *[16]byte) ([]byte
 		copy(info[4:], s.guid[:])
 		le.PutUint16(info[20:], securityMode)
 		le.PutUint16(info[22:], s.dialect)
-		return wire.IoctlResponseAppend(header(), r.CtlCode, r.FileId, nil, info, r.Flags), nil
+		return wire.IoctlResponseAppend(header(), r.CtlCode, r.FileId, nil, info, le.Uint32(msg[112:])), nil
 	default:
 		return s.fileCommand(h, msg, *lastID)
 	}
 }
 
-func (s *session) closeFiles() {
+func (s *session) addTree(shareIndex int) uint32 {
+	s.nextTree++
+	s.trees[s.nextTree] = shareIndex
+	return s.nextTree
+}
+
+func (s *session) closeFiles(tree uint32) {
 	for id, f := range s.files {
-		f.close(s.root)
-		delete(s.files, id)
+		if tree == 0 || f.tree == tree {
+			f.close(f.root)
+			delete(s.files, id)
+		}
 	}
 }

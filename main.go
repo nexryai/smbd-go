@@ -13,6 +13,7 @@ import (
 	"net"
 	"os"
 	"os/user"
+	"path/filepath"
 	"strings"
 	"time"
 
@@ -21,9 +22,9 @@ import (
 )
 
 type service struct {
-	root                      *os.Root
-	share, username, password string
-	guid                      [16]byte
+	shares             []share
+	username, password string
+	guid               [16]byte
 }
 
 func (s *service) LookupNTOWFv2(_ context.Context, domain, user string) ([]byte, error) {
@@ -37,30 +38,54 @@ func main() {
 	listen := flag.String("listen", "127.0.0.1:1445", "TCP listen address")
 	dir := flag.String("dir", "", "directory to share")
 	share := flag.String("share", "files", "share name")
+	configPath := flag.String("config", "", "YAML config (default: ~/.config/smbd.yaml)")
 	flag.Parse()
 	if os.Getuid() == 0 || os.Geteuid() == 0 {
 		log.Fatal("run as the share owner, not root")
 	}
 	password := os.Getenv("SMBD_PASSWORD")
-	if password == "" || *dir == "" || *share == "" || strings.ContainsAny(*share, `/\:`) || strings.EqualFold(*share, "IPC$") {
-		log.Fatal("specify -dir, a valid share name and SMBD_PASSWORD")
+	if password == "" {
+		log.Fatal("set SMBD_PASSWORD")
 	}
 	account, err := user.LookupId(fmt.Sprint(os.Geteuid()))
 	if err != nil {
 		log.Fatal(err)
 	}
-	root, err := os.OpenRoot(*dir)
+	explicit := make(map[string]bool)
+	flag.Visit(func(f *flag.Flag) { explicit[f.Name] = true })
+	if (*dir != "" && explicit["config"]) || (*dir == "" && explicit["share"]) {
+		log.Fatal("use either -dir [-share] or -config")
+	}
+	cfg := config{Shares: map[string]string{*share: *dir}}
+	var base string
+	if *dir == "" {
+		path := *configPath
+		if path == "" {
+			path = filepath.Join(account.HomeDir, ".config", "smbd.yaml")
+		}
+		cfg, err = readConfig(path)
+		if err != nil {
+			log.Fatal(err)
+		}
+		base = filepath.Dir(path)
+	}
+	if cfg.Listen != "" && !explicit["listen"] {
+		*listen = cfg.Listen
+	}
+	shares, err := openShares(cfg.Shares, account.HomeDir, base)
 	if err != nil {
 		log.Fatal(err)
 	}
-	defer root.Close()
-	s := service{root: root, share: *share, username: account.Username, password: password}
+	defer closeShares(shares)
+	s := service{shares: shares, username: account.Username, password: password}
 	rand.Read(s.guid[:])
 	ln, err := net.Listen("tcp", *listen)
 	if err != nil {
 		log.Fatal(err)
 	}
-	log.Printf("sharing %s as %s on %s (%s)", *dir, *share, ln.Addr(), s.username)
+	for _, sh := range shares {
+		log.Printf("sharing %s as %s on %s (%s)", sh.root.Name(), sh.name, ln.Addr(), s.username)
+	}
 	slots := make(chan struct{}, 32)
 	for {
 		slots <- struct{}{}
@@ -79,8 +104,8 @@ func main() {
 }
 
 func (s *service) serve(c net.Conn) error {
-	session := session{service: s, files: make(map[[16]byte]*handle), auth: ntlmssp.NewServer(s, "GOSMBD")()}
-	defer session.closeFiles()
+	session := session{service: s, files: make(map[[16]byte]*handle), trees: make(map[uint32]int), auth: ntlmssp.NewServer(s, "GOSMBD")()}
+	defer session.closeFiles(0)
 	fc := transport.NewFramedConn(c)
 	for {
 		c.SetDeadline(time.Now().Add(5 * time.Minute))

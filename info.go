@@ -43,11 +43,11 @@ func (s *session) setInfo(f *handle, msg []byte) ([]byte, error) {
 			return nil, err
 		}
 		from := f.name
-		if err := f.rename(s.root, to, b[0]&1 != 0); err != nil {
+		if err := f.rename(f.root, to, b[0]&1 != 0); err != nil {
 			return nil, err
 		}
 		for _, open := range s.files {
-			if open.name == from || strings.HasPrefix(open.name, from+"/") {
+			if open.root == f.root && (open.name == from || strings.HasPrefix(open.name, from+"/")) {
 				open.name = to + open.name[len(from):]
 			}
 		}

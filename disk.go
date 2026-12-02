@@ -16,6 +16,8 @@ import (
 
 type handle struct {
 	f             *os.File
+	root          *os.Root
+	tree          uint32
 	name          string
 	deletePending bool
 	pendingName   string
@@ -36,7 +38,7 @@ func sharePath(raw []byte) (string, error) {
 	return name, nil
 }
 
-func (s *session) create(msg []byte, lastID *[16]byte) ([]byte, error) {
+func (s *session) create(msg []byte, lastID *[16]byte, tree uint32, root *os.Root) ([]byte, error) {
 	var r wire.CreateRequest
 	if r.Parse(msg) != nil {
 		return nil, nt(wire.StatusInvalidParameter)
@@ -48,7 +50,7 @@ func (s *session) create(msg []byte, lastID *[16]byte) ([]byte, error) {
 	if err != nil {
 		return nil, err
 	}
-	fi, err := s.root.Lstat(name)
+	fi, err := root.Lstat(name)
 	exists := err == nil
 	if err != nil && !errors.Is(err, os.ErrNotExist) {
 		return nil, err
@@ -97,13 +99,13 @@ func (s *session) create(msg []byte, lastID *[16]byte) ([]byte, error) {
 			return nil, syscall.EISDIR
 		}
 		if !exists && flags&os.O_CREATE != 0 {
-			if err := s.root.Mkdir(name, 0700); err != nil {
+			if err := root.Mkdir(name, 0700); err != nil {
 				return nil, err
 			}
 		}
 		flags = unix.O_DIRECTORY | unix.O_NOFOLLOW
 	}
-	f, err := s.root.OpenFile(name, flags, 0600)
+	f, err := root.OpenFile(name, flags, 0600)
 	if err != nil {
 		return nil, err
 	}
@@ -119,7 +121,7 @@ func (s *session) create(msg []byte, lastID *[16]byte) ([]byte, error) {
 		return nil, os.ErrPermission
 	}
 	rand.Read(lastID[:])
-	s.files[*lastID] = &handle{f: f, name: name, deletePending: pending}
+	s.files[*lastID] = &handle{f: f, root: root, tree: tree, name: name, deletePending: pending}
 	basic, standard := attributes(fi)
 	resp := wire.CreateResponse{CreateAction: action, CreationTime: basic.CreationTime, LastAccessTime: basic.LastAccessTime, LastWriteTime: basic.LastWriteTime, ChangeTime: basic.ChangeTime, FileAttributes: basic.FileAttributes, AllocationSize: standard.AllocationSize, EndOfFile: standard.EndOfFile, FileId: *lastID}
 	return resp.Append(header()), nil
@@ -209,11 +211,11 @@ func (s *session) fileCommand(h *wire.Header, msg []byte, previous [16]byte) ([]
 		return nil, nt(wire.StatusInvalidParameter)
 	}
 	id := [16]byte(b[off : off+16])
-	if h.Flags&wire.FlagRelatedOps != 0 && id == [16]byte{255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255} {
+	if h.Flags&wire.FlagRelatedOps != 0 && id == inheritedFID {
 		id = previous
 	}
 	f := s.files[id]
-	if f == nil {
+	if f == nil || f.tree != h.TreeId {
 		return nil, nt(wire.StatusInvalidHandle)
 	}
 	switch h.Command {
@@ -228,7 +230,7 @@ func (s *session) fileCommand(h *wire.Header, msg []byte, previous [16]byte) ([]
 			r = wire.CloseResponse{Flags: 1, CreationTime: a.CreationTime, LastAccessTime: a.LastAccessTime, LastWriteTime: a.LastWriteTime, ChangeTime: a.ChangeTime, FileAttributes: a.FileAttributes, AllocationSize: z.AllocationSize, EndOfFile: z.EndOfFile}
 		}
 		delete(s.files, id)
-		return r.Append(header()), f.close(s.root)
+		return r.Append(header()), f.close(f.root)
 	case wire.CmdFlush:
 		return wire.FlushResponseAppend(header()), f.f.Sync()
 	case wire.CmdRead:
@@ -250,7 +252,7 @@ func (s *session) fileCommand(h *wire.Header, msg []byte, previous [16]byte) ([]
 		n, err := f.f.WriteAt(r.Data, int64(r.Offset))
 		return wire.WriteResponseAppend(header(), uint32(n)), err
 	case wire.CmdQueryDirectory:
-		return f.enumerate(s.root, msg)
+		return f.enumerate(f.root, msg)
 	case wire.CmdQueryInfo:
 		return f.queryInfo(b)
 	case wire.CmdSetInfo:
