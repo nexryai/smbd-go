@@ -109,7 +109,7 @@ func main() {
 }
 
 func (s *service) serve(c net.Conn) error {
-	session := session{service: s, files: make(map[[16]byte]*handle), trees: make(map[uint32]int), auth: ntlmssp.NewServer(s, "GOSMBD")()}
+	session := session{service: s, files: make(map[[16]byte]*handle), trees: make(map[uint32]int), auth: ntlmssp.NewServer(s, serverName)()}
 	defer session.closeFiles(0)
 	fc := transport.NewFramedConn(c)
 	for {

@@ -22,6 +22,7 @@
 | `smb2pdu.c`: `create_smb2_pipe`, `fsctl_pipe_transceive`、`mgmt/user_session.c`: `ksmbd_session_rpc_open` | `IPC$` のパイプをツリーに関連づけ、`srvsvc` の要求を処理する。 |
 | `smb2pdu.c`: `smb3_check_sign_req`, `smb3_set_sign_rsp` | 複合メッセージごとに、8 バイト境界のパディングを含めて署名・検証する。 |
 | `auth.c`: `ksmbd_gen_smb311_signingkey` | 事前認証トランスクリプトから SMB 3.1.1 の署名鍵を導出する。 |
+| `auth.c`: `ksmbd_build_ntlmssp_challenge_blob` | NTLMv2 のチャレンジで NetBIOS・DNS のターゲット属性を返す。 |
 | `vfs.c`: `ksmbd_vfs_rename` | 共有の範囲内で改名し、上書き禁止時は OS のアトミックな操作を使う。 |
 
 ## テスト

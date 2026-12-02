@@ -174,7 +174,7 @@ func (s *session) process(frame []byte) ([]byte, error) {
 			s.signer = nil
 			s.id = 0
 			s.preauth = s.negotiatedHash
-			s.auth = ntlmssp.NewServer(s.service, "GOSMBD")()
+			s.auth = ntlmssp.NewServer(s.service, serverName)()
 		}
 		if next == 0 {
 			return out, nil
@@ -281,14 +281,14 @@ func (s *session) dispatch(h *wire.Header, msg []byte, lastID *[16]byte) ([]byte
 		}
 		h.SessionId = s.id
 		token := res.OutputToken
-		if bytes.HasPrefix(req.SecurityBuffer, []byte("NTLMSSP\x00")) {
-			token = nil
-			if res.Identity == nil {
-				token, err = authenticationToken(res.OutputToken)
-				if err != nil {
-					return nil, err
-				}
+		raw := bytes.HasPrefix(req.SecurityBuffer, []byte("NTLMSSP\x00"))
+		if res.Identity == nil {
+			token, err = ntlmChallenge(token, tokenIn, raw)
+			if err != nil {
+				return nil, err
 			}
+		} else if raw {
+			token = nil
 		}
 		reply := (&wire.SessionSetupResponse{SecurityBuffer: token}).Append(header())
 		if res.Identity == nil {
