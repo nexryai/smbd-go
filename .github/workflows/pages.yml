@@ -505,6 +505,11 @@ jobs:
               exit 1
             fi
           done
+          echo "::notice::Sign Gentoo binary packages"
+          while IFS= read -r pkg; do
+            "${sign[@]}" --detach-sign "$pkg"
+            gpg --batch --verify "$pkg.sig" "$pkg"
+          done < <(find public/gentoo -type f \( -name '*.xpak' -o -name '*.tbz2' -o -name '*.gpkg.tar' \))
           gentoo=artifacts/packages-amd64/gentoo
           cp -r "$gentoo/distfiles" public/gentoo/
           tar -czf public/gentoo/smbd-go-overlay.tar.gz -C "$gentoo/overlay" .

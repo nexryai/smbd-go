@@ -57,7 +57,7 @@ sudo pacman -Syu smbd-go
 
 ## Gentoo binhost
 
-The binhost uses signed GPKG packages for the standard glibc stage3 profile. Use a matching Gentoo architecture, profile and `CHOST`. The signed overlay supplies the package metadata Portage uses to resolve the package.
+The binhost uses signed Gentoo binary packages for the standard glibc stage3 profile. Use a matching Gentoo architecture, profile and `CHOST`. The signed overlay supplies the package metadata Portage uses to resolve the package.
 
 ```bash
 curl -fsSLO "$base/smbd-go-archive-keyring.asc"

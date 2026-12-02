@@ -28,7 +28,7 @@
 ## パッケージとドキュメント
 
 - `docs/` は Astro と Fumapress のドキュメントで、`https://nexryai.github.io/smbd-go/` をルートに公開する。パッケージリポジトリも同じ Pages サイトに置く。
-- `.github/workflows/pages.yml` がドキュメントのビルド、DEB / RPM / pacman / Gentoo GPKG のビルド、署名、Pages へのデプロイを担当する。このリポジトリにパッケージ用のシェルスクリプトは置かず、手順はワークフローの YAML に書く。
+- `.github/workflows/pages.yml` がドキュメントのビルド、DEB / RPM / pacman / Gentoo binpkg のビルド、署名、Pages へのデプロイを担当する。このリポジトリにパッケージ用のシェルスクリプトは置かず、手順はワークフローの YAML に書く。
 - `main` への push と pull request では `0.0.0` として全パッケージをビルド・検証するが、Pages へは公開しない。`vMAJOR.MINOR.PATCH` タグを push したときだけ、署名鍵を使って公開する。
 - GitHub Actions のシークレット `PACKAGE_GPG_PRIVATE_KEY` に ASCII-armored の秘密鍵、必要なら `PACKAGE_GPG_PASSPHRASE` にパスフレーズを登録する。公開鍵は Pages の `smbd-go-archive-keyring.asc`、指紋は `smbd-go-archive-keyring.fingerprint` に出力される。
 - Pages はリポジトリ設定で Source を「GitHub Actions」にしておく。`configure-pages` の自動有効化は `GITHUB_TOKEN` では行えない。
