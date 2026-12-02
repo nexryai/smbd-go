@@ -452,10 +452,10 @@ jobs:
             for pkg in "$dir"*.pkg.tar.zst; do
               "${sign[@]}" --detach-sign "$pkg"
             done
-            if ! docker run --rm --user "$(id -u):$(id -g)" \
+            if ! docker run --rm \
               -v "$PWD/$dir:/repo" -w /repo archlinux:base \
               bash -euc 'pacman -Sy --noconfirm --needed libarchive zstd && repo-add smbd-go.db.tar.gz ./*.pkg.tar.zst' > /tmp/repo-add.log 2>&1; then
-              sed 's/^/::error::/' /tmp/repo-add.log
+              tr '\r' '\n' < /tmp/repo-add.log | tail -40 | sed 's/^/::error::/'
               exit 1
             fi
             for name in db files; do
