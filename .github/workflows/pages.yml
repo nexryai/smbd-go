@@ -417,12 +417,14 @@ jobs:
             gpg --batch --verify dists/stable/InRelease
           )
           echo "::notice::Build signed DNF metadata"
-          docker run --rm \
+          if ! docker run --rm \
             -e ARCHIVE_KEY -e ARCHIVE_PASSPHRASE \
             -v "$PWD/public/dnf:/repo" \
             -v "$PWD/public/smbd-go-archive-keyring.asc:/keyring.asc:ro" \
             fedora:latest bash -euc '
+              echo "::notice::DNF: install packaging tools"
               dnf install -y --setopt=install_weak_deps=False gnupg2 rpm-sign createrepo_c
+              echo "::notice::DNF: import archive key"
               export GNUPGHOME=$(mktemp -d)
               printf "%s" "$ARCHIVE_KEY" | gpg --batch --import
               unset ARCHIVE_KEY
@@ -431,6 +433,7 @@ jobs:
               passfile="$GNUPGHOME/passphrase"
               (umask 077; printf "%s\n" "$ARCHIVE_PASSPHRASE" > "$passfile")
               unset ARCHIVE_PASSPHRASE
+              echo "::notice::DNF: sign RPMs and repository metadata"
               for dir in /repo/*/; do
                 for pkg in "$dir"*.rpm; do
                   rpmsign --define "_gpg_name $fingerprint" \
@@ -441,9 +444,13 @@ jobs:
                 gpg --batch --yes --pinentry-mode loopback --passphrase-file "$passfile" \
                   --local-user "$fingerprint" --armor --detach-sign "$dir/repodata/repomd.xml"
               done
+              echo "::notice::DNF: verify RPM signatures"
               rpm --import /keyring.asc
               for pkg in /repo/*/*.rpm; do rpmkeys --checksig "$pkg"; done
-            '
+            ' > /tmp/dnf-repo.log 2>&1; then
+            sed 's/^/::error::/' /tmp/dnf-repo.log
+            exit 1
+          fi
           cat > public/dnf/smbd-go.repo <<EOF
           [smbd-go]
           name=smbd-go
