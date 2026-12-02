@@ -358,7 +358,7 @@ jobs:
           set -euo pipefail
           trap 'echo "::error::repository assembly failed at line $LINENO (exit $?)" >&2' ERR
           sudo apt-get update
-          sudo apt-get install -y apt-utils dpkg-dev
+          sudo apt-get install -y apt-utils dpkg-dev rpm createrepo-c
           GNUPGHOME=$(mktemp -d)
           export GNUPGHOME
           trap 'gpgconf --kill gpg-agent || true; rm -rf "$GNUPGHOME"' EXIT
@@ -416,41 +416,28 @@ jobs:
             "${sign[@]}" --armor --detach-sign -o dists/stable/Release.gpg dists/stable/Release
             gpg --batch --verify dists/stable/InRelease
           )
-          echo "::notice::Build signed DNF metadata"
-          if ! docker run --rm \
-            -e ARCHIVE_KEY -e ARCHIVE_PASSPHRASE \
-            -v "$PWD/public/dnf:/repo" \
-            -v "$PWD/public/smbd-go-archive-keyring.asc:/keyring.asc:ro" \
-            fedora:latest bash -euc '
-              echo "::notice::DNF: install packaging tools"
-              dnf install -y --setopt=install_weak_deps=False gnupg2 rpm-sign createrepo_c
-              echo "::notice::DNF: import archive key"
-              export GNUPGHOME=$(mktemp -d)
-              printf "%s" "$ARCHIVE_KEY" | gpg --batch --import
-              unset ARCHIVE_KEY
-              fingerprint=$(gpg --batch --with-colons --list-secret-keys |
-                awk -F: '"'"'$1=="fpr" && !found { print $10; found=1 }'"'"')
-              passfile="$GNUPGHOME/passphrase"
-              (umask 077; printf "%s\n" "$ARCHIVE_PASSPHRASE" > "$passfile")
-              unset ARCHIVE_PASSPHRASE
-              echo "::notice::DNF: sign RPMs and repository metadata"
-              for dir in /repo/*/; do
-                for pkg in "$dir"*.rpm; do
-                  rpmsign --define "_gpg_name $fingerprint" \
-                    --define "_gpg_sign_cmd_extra_args --batch --pinentry-mode loopback --passphrase-file $passfile" \
-                    --addsign "$pkg"
-                done
-                createrepo_c "$dir"
-                gpg --batch --yes --pinentry-mode loopback --passphrase-file "$passfile" \
-                  --local-user "$fingerprint" --armor --detach-sign "$dir/repodata/repomd.xml"
-              done
-              echo "::notice::DNF: verify RPM signatures"
-              rpm --import /keyring.asc
-              for pkg in /repo/*/*.rpm; do rpmkeys --checksig "$pkg"; done
-            ' > /tmp/dnf-repo.log 2>&1; then
-            sed 's/^/::error::/' /tmp/dnf-repo.log
-            exit 1
-          fi
+          echo "::notice::Sign RPMs and build DNF metadata"
+          rpmdb="$RUNNER_TEMP/rpmdb"
+          mkdir -p "$rpmdb"
+          rpm --dbpath "$rpmdb" --initdb
+          for dir in public/dnf/*/; do
+            for pkg in "$dir"*.rpm; do
+              if ! rpmsign --define "_gpg_name $fingerprint" \
+                --define "_gpg_sign_cmd_extra_args --batch --pinentry-mode loopback --passphrase-file $passfile" \
+                --addsign "$pkg" > /tmp/rpmsign.log 2>&1; then
+                sed 's/^/::error::/' /tmp/rpmsign.log
+                exit 1
+              fi
+            done
+            if ! createrepo_c "$dir" > /tmp/createrepo.log 2>&1; then
+              sed 's/^/::error::/' /tmp/createrepo.log
+              exit 1
+            fi
+            "${sign[@]}" --armor --detach-sign "$dir/repodata/repomd.xml"
+            gpg --batch --verify "$dir/repodata/repomd.xml.asc" "$dir/repodata/repomd.xml"
+          done
+          rpm --dbpath "$rpmdb" --import public/smbd-go-archive-keyring.asc
+          for pkg in public/dnf/*/*.rpm; do rpmkeys --dbpath "$rpmdb" --checksig "$pkg"; done
           cat > public/dnf/smbd-go.repo <<EOF
           [smbd-go]
           name=smbd-go
