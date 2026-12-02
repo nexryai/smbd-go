@@ -198,11 +198,15 @@ jobs:
           docker run --rm --platform linux/amd64 \
             -e LINUX_ARCH -v "$PWD/work/arch:/build" -w /build archlinux:base \
             bash -euc '
-              pacman -Sy --noconfirm --needed fakeroot
+              trap '\''echo "::error::pacman step failed at line $LINENO (exit $?)" >&2'\'' ERR
+              pacman -Sy --noconfirm --needed fakeroot libarchive zstd
               useradd -M builder
               chown -R builder /build
               printf "\nCARCH=%s\n" "$LINUX_ARCH" >> /etc/makepkg.conf
-              runuser -u builder -- makepkg --nodeps --noconfirm --ignorearch
+              if ! runuser -u builder -- makepkg --nodeps --noconfirm --ignorearch > /tmp/makepkg.log 2>&1; then
+                sed "s/^/::error::/" /tmp/makepkg.log
+                exit 1
+              fi
               bsdtar -xOf ./*.pkg.tar.zst .PKGINFO | grep -Fx "arch = $LINUX_ARCH"
               bsdtar -xOf ./*.pkg.tar.zst usr/bin/go-smbd | cmp - go-smbd
             '
