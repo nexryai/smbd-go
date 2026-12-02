@@ -3,7 +3,10 @@ package main
 import (
 	"bytes"
 	"context"
+	"crypto/hmac"
 	"crypto/rand"
+	"crypto/sha256"
+	"crypto/sha512"
 	"encoding/binary"
 	"errors"
 	"io"
@@ -26,12 +29,15 @@ const securityMode = wire.SigningEnabled | wire.SigningRequired
 
 type session struct {
 	*service
-	auth    auth.Authenticator
-	signer  *signing.Signer
-	dialect uint16
-	id      uint64
-	tree    bool
-	files   map[[16]byte]*handle
+	auth           auth.Authenticator
+	signer         *signing.Signer
+	dialect        uint16
+	preauth        [64]byte
+	negotiatedHash [64]byte
+	signingContext bool
+	id             uint64
+	tree           bool
+	files          map[[16]byte]*handle
 }
 
 func decodeName(b []byte) string {
@@ -108,6 +114,9 @@ func (s *session) process(frame []byte) ([]byte, error) {
 				return nil, errors.New("invalid SMB signature")
 			}
 		}
+		if h.Command == wire.CmdSessionSetup && s.dialect == wire.DialectSMB311 && s.signer == nil {
+			s.hashMessage(msg)
+		}
 		related := h.Flags&wire.FlagRelatedOps != 0
 		if related && index == 0 {
 			return nil, errors.New("missing compound predecessor")
@@ -140,6 +149,16 @@ func (s *session) process(frame []byte) ([]byte, error) {
 			h.Flags |= wire.FlagSigned
 		}
 		h.EncodeAt(reply)
+		if s.dialect == wire.DialectSMB311 {
+			switch {
+			case h.Command == wire.CmdNegotiate && err == nil:
+				s.hashMessage(msg)
+				s.hashMessage(reply)
+				s.negotiatedHash = s.preauth
+			case h.Command == wire.CmdSessionSetup && h.Status == wire.StatusMoreProcessingRequired:
+				s.hashMessage(reply)
+			}
+		}
 		if s.signer != nil {
 			if err := s.signer.Sign(reply); err != nil {
 				return nil, err
@@ -149,6 +168,7 @@ func (s *session) process(frame []byte) ([]byte, error) {
 		if h.Command == wire.CmdLogoff && err == nil {
 			s.signer = nil
 			s.id = 0
+			s.preauth = s.negotiatedHash
 			s.auth = ntlmssp.NewServer(s.service, "GOSMBD")()
 		}
 		if next == 0 {
@@ -163,7 +183,41 @@ func (s *session) negotiateResponse(dialect uint16, dst []byte) []byte {
 	// GSS InitialContextToken for SPNEGO, offering the NTLMSSP OID.
 	const mechanisms = "\x60\x1c\x06\x06\x2b\x06\x01\x05\x05\x02\xa0\x12\x30\x10\xa0\x0e\x30\x0c\x06\x0a\x2b\x06\x01\x04\x01\x82\x37\x02\x02\x0a"
 	r := wire.NegotiateResponse{ServerGuid: s.guid, SecurityMode: securityMode, DialectRevision: dialect, MaxReadSize: maxIO, MaxWriteSize: maxIO, MaxTransactSize: maxIO, SystemTime: wire.TimeToFiletime(time.Now()), SecurityBuffer: []byte(mechanisms)}
+	if dialect == wire.DialectSMB311 {
+		params := make([]byte, 38)
+		le.PutUint16(params, 1)
+		le.PutUint16(params[2:], 32)
+		le.PutUint16(params[4:], 1)
+		rand.Read(params[6:])
+		r.Contexts = []wire.NegotiateContext{{Type: wire.CtxPreauthIntegrity, Data: params}}
+		if s.signingContext {
+			r.Contexts = append(r.Contexts, wire.NegotiateContext{Type: wire.CtxSigning, Data: []byte{1, 0, 1, 0}})
+		}
+	}
 	return r.Append(dst)
+}
+
+func (s *session) hashMessage(msg []byte) {
+	hash := sha512.New()
+	hash.Write(s.preauth[:])
+	hash.Write(msg)
+	hash.Sum(s.preauth[:0])
+}
+
+func supportsAlgorithm(data []byte, offset int, algorithm uint16) bool {
+	if len(data) < offset {
+		return false
+	}
+	count := int(le.Uint16(data))
+	if count > (len(data)-offset)/2 {
+		return false
+	}
+	for i := 0; i < count; i++ {
+		if le.Uint16(data[offset+2*i:]) == algorithm {
+			return true
+		}
+	}
+	return false
 }
 func (s *session) dispatch(h *wire.Header, msg []byte, lastID *[16]byte) ([]byte, error) {
 	switch h.Command {
@@ -174,12 +228,29 @@ func (s *session) dispatch(h *wire.Header, msg []byte, lastID *[16]byte) ([]byte
 		}
 		var best uint16
 		for _, d := range req.Dialects {
-			if d == wire.DialectSMB30 || d == wire.DialectSMB302 || d == wire.DialectWildcard {
+			if d == wire.DialectSMB30 || d == wire.DialectSMB302 || d == wire.DialectSMB311 || d == wire.DialectWildcard {
 				best = max(best, d)
 			}
 		}
 		if best == 0 {
 			return nil, nt(wire.StatusNotSupported)
+		}
+		if best == wire.DialectSMB311 {
+			hasSHA512 := false
+			for _, ctx := range req.Contexts {
+				switch ctx.Type {
+				case wire.CtxPreauthIntegrity:
+					hasSHA512 = supportsAlgorithm(ctx.Data, 4, 1)
+				case wire.CtxSigning:
+					if !supportsAlgorithm(ctx.Data, 2, 1) {
+						return nil, nt(wire.StatusNotSupported)
+					}
+					s.signingContext = true
+				}
+			}
+			if !hasSHA512 {
+				return nil, nt(wire.StatusNotSupported)
+			}
 		}
 		if best != wire.DialectWildcard {
 			s.dialect = best
@@ -214,7 +285,17 @@ func (s *session) dispatch(h *wire.Header, msg []byte, lastID *[16]byte) ([]byte
 		if res.Identity == nil {
 			return reply, nt(wire.StatusMoreProcessingRequired)
 		}
-		s.signer, err = signing.NewSigner(signing.DeriveSigningKey(res.SessionKey), signing.AlgoAESCMAC)
+		key := signing.DeriveSigningKey(res.SessionKey)
+		if s.dialect == wire.DialectSMB311 {
+			// SP800-108 counter mode; ksmbd_gen_smb311_signingkey uses
+			// the transcript through the client's last SESSION_SETUP.
+			mac := hmac.New(sha256.New, res.SessionKey)
+			mac.Write([]byte("\x00\x00\x00\x01SMBSigningKey\x00\x00"))
+			mac.Write(s.preauth[:])
+			mac.Write([]byte("\x00\x00\x00\x80"))
+			key = mac.Sum(nil)[:16]
+		}
+		s.signer, err = signing.NewSigner(key, signing.AlgoAESCMAC)
 		return reply, err
 	}
 	if s.signer == nil || h.SessionId != s.id {
