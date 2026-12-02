@@ -1,20 +1,20 @@
 # go-smbd
 
-共有元のユーザーとして動く、小規模な Go 製 SMB3 ファイルサーバー。1 サービスで 1 アカウント・1 ディレクトリを公開します。Linux と macOS 上で動作し、root での起動は拒否します。
+go-smbd is a small Go SMB3 file server. Run it as the user whose files you want to share. Each instance serves one OS account and can export multiple shares. The daemon runs on Linux and macOS and refuses to start as root.
 
-## 起動
+## Quick start
 
-Go 1.26 以降と Bash の例です。認証名は `id -un`、パスワードは OS のログインパスワードとは独立です。
+Build with Go 1.26 or later. The SMB username is your OS username (`id -un`); set a separate SMB password.
 
 ```bash
 CGO_ENABLED=0 go build -o go-smbd .
 mkdir -p "$HOME/share"
 read -rsp 'SMB password: ' SMBD_PASSWORD; echo
 export SMBD_PASSWORD
-./go-smbd -dir "$HOME/share" -share files -listen 127.0.0.1:1445
+./go-smbd -dir "$HOME/share" -share files
 ```
 
-Linux クライアントからの接続例（パスワードはマウント時に入力）:
+To mount from the same Linux host (the mount helper prompts for the SMB password):
 
 ```bash
 sudo mkdir -p /mnt/files
@@ -22,27 +22,47 @@ sudo mount -t cifs //127.0.0.1/files /mnt/files \
   -o "username=$(id -un),port=1445,vers=3.1.1,uid=$(id -u),gid=$(id -g)"
 ```
 
-デフォルトはループバックの TCP 1445 番です。LAN に公開するには `-listen` に共有用インターフェースの IP を指定します。複数ユーザーの場合は、それぞれの OS アカウントで、別々の待受アドレスまたはポートを使って起動してください。
+The default listener is `127.0.0.1:1445`. To serve other hosts, bind to the IP address of the appropriate interface. To serve multiple OS users, run a separate instance under each account, with its own listener.
 
-## 実装範囲
+## Configure multiple shares
 
-- SMB 3.0 / 3.0.2 / 3.1.1、NTLMv2 認証、AES-CMAC 署名（必須）。3.1.1 の事前認証には SHA-512 を使用します。署名は内容を暗号化しません。
-- `\\ホスト\共有名` を直接指定して接続し、ファイルやディレクトリを作成・列挙・読み書き・改名・削除できます。ファイルアクセスは `os.Root` と OS のユーザー権限で制限します。
-- ksmbd の全機能を移植したものではありません。共有一覧取得、Kerberos、SMB 暗号化、分散ロック・リース、Windows ACL、代替データストリームは対象外です。
+Save the following as `~/.config/smbd.yaml` and run `./go-smbd` without `-dir`:
 
-交渉、セッション・ツリー・ハンドル管理、複合要求、ファイル操作は本リポジトリで実装しています。パケットの型・エンコード、NTLMv2、AES-CMAC、TCP フレーミングには MIT の [`go-smb-server`](https://github.com/sonroyaalmerol/go-smb-server/tree/v0.2.0) の低レベルパッケージを使用し、同モジュールのサーバーやファイルシステム実装は使いません。OS 固有の操作は `golang.org/x/sys/unix` を使用します。
+```yaml
+listen: "127.0.0.1:1445"
+shares:
+  files: "~/share"
+  archive: "/srv/archive"
+```
 
-## 参照した ksmbd
+The directories must exist at startup. Paths starting with `~/` are relative to the service user's home directory; other relative paths are relative to the configuration file. Use `-config` to select a different file or `-listen` to override its listener. For a single share, use `-dir` with the optional `-share` flag.
 
-Linux 公式リポジトリを clone し、[v6.12 (`adc218676eef`)](https://github.com/torvalds/linux/tree/adc218676eef25575469234709c2d87185ca223a/fs/smb/server) の以下の挙動を参照しました。カーネルの C コードは取り込んでいません。
+Authenticated clients can list shares through `IPC$` via the `srvsvc` named pipe. For example:
 
-| カーネル内の参照箇所 | Go 側の対応 |
+```bash
+smbclient -L 127.0.0.1 -p 1445 -U "$(id -un)"
+```
+
+## Supported features
+
+- SMB 3.0, 3.0.2, and 3.1.1 with NTLMv2 and mandatory AES-CMAC signing. SMB 3.1.1 uses SHA-512 preauthentication integrity. Signing does not encrypt file contents.
+- File and directory creation, listing, reads, writes, renames, and deletion. Filesystem operations are scoped with `os.Root` and use the service user's OS permissions.
+- Share enumeration (`NetrShareEnum`, levels 0 and 1). Kerberos, SMB encryption, distributed locks and leases, Windows ACLs, and alternate data streams are outside the current scope.
+
+This repository implements negotiation, session, tree and handle management, compound requests, share enumeration, and filesystem operations. It uses the low-level packages from the MIT-licensed [`go-smb-server`](https://github.com/sonroyaalmerol/go-smb-server/tree/v0.2.0) for packet codecs, NTLMv2, AES-CMAC, and TCP framing. Platform-specific operations use `golang.org/x/sys/unix`, and configuration uses `go.yaml.in/yaml/v3`.
+
+## Linux ksmbd references
+
+Development used a clone of the upstream Linux repository at [v6.12 (`adc218676eef`)](https://github.com/torvalds/linux/tree/adc218676eef25575469234709c2d87185ca223a/fs/smb/server) as a reference. The C source is not incorporated.
+
+| Kernel reference | Go implementation |
 |---|---|
-| `smb2pdu.c`: `smb2_tree_connect`, `smb2_open` | 認証済みセッションで共有を選び、ハンドル単位でファイルを操作する |
-| `smb2pdu.c`: `smb3_check_sign_req`, `smb3_set_sign_rsp` | 複合要求と応答の各メッセージを、8 バイト境界のパディングを含めて検証・署名する |
-| `auth.c`: `ksmbd_gen_smb311_signingkey` | 3.1.1 の認証トランスクリプトを署名鍵の導出に使用する |
-| `vfs.c`: `ksmbd_vfs_rename` | 共有内で改名し、上書き禁止時はアトミックな OS 操作を使う |
+| `smb2pdu.c`: `smb2_tree_connect`, `smb2_open` | Select a share in an authenticated session and scope file handles to its tree. |
+| `smb2pdu.c`: `create_smb2_pipe`, `fsctl_pipe_transceive`; `mgmt/user_session.c`: `ksmbd_session_rpc_open` | Open a tree-scoped `IPC$` pipe and carry `srvsvc` requests over it. |
+| `smb2pdu.c`: `smb3_check_sign_req`, `smb3_set_sign_rsp` | Verify and sign each compound message, including its 8-byte alignment padding. |
+| `auth.c`: `ksmbd_gen_smb311_signingkey` | Derive the SMB 3.1.1 signing key from the preauthentication transcript. |
+| `vfs.c`: `ksmbd_vfs_rename` | Scope renames to a share and use an atomic OS operation for no-replace renames. |
 
-## テスト
+## Tests
 
-`CGO_ENABLED=0 go test ./...`。GitHub Actions の [SMB native clients](.github/workflows/smb.yml) は Linux の CIFS、macOS の `mount_smbfs`、Windows の `New-SmbMapping` でマウントし、クライアントと共有元の双方から内容を検証します。Windows ジョブではサーバーのみ WSL 上で起動します。
+Run `CGO_ENABLED=0 go test ./...`. The [native client workflow](.github/workflows/smb.yml) mounts the test share with Linux CIFS, macOS `mount_smbfs`, and Windows `New-SmbMapping` and checks file contents from both sides. The Windows job runs the daemon in WSL and uses the Windows SMB client. The Linux job also checks that `smbclient` discovers both configured shares.

@@ -25,7 +25,7 @@ jobs:
           go-version-file: go.mod
       - run: go test ./... && go vet ./... && go build -o "$RUNNER_TEMP/smbd" .
       - if: runner.os == 'Linux'
-        run: sudo apt-get update && sudo apt-get install -y cifs-utils
+        run: sudo apt-get update && sudo apt-get install -y cifs-utils smbclient
       - name: Mount with the native client and exercise the share
         shell: bash
         run: |
@@ -33,8 +33,13 @@ jobs:
           export SMBD_PASSWORD="$(openssl rand -hex 16)"
           src="$RUNNER_TEMP/share"
           mnt="$RUNNER_TEMP/mount"
-          mkdir "$src" "$mnt"
-          "$RUNNER_TEMP/smbd" -dir "$src" >"$RUNNER_TEMP/server.log" 2>&1 &
+          mkdir "$src" "$mnt" "$RUNNER_TEMP/archive"
+          cat >"$RUNNER_TEMP/smbd.yaml" <<'EOF'
+          shares:
+            files: share
+            archive: archive
+          EOF
+          "$RUNNER_TEMP/smbd" -config "$RUNNER_TEMP/smbd.yaml" >"$RUNNER_TEMP/server.log" 2>&1 &
           pid=$!
           trap 'kill "$pid" || true; cat "$RUNNER_TEMP/server.log"' EXIT
           for i in {1..50}; do
@@ -42,6 +47,11 @@ jobs:
             kill -0 "$pid"; sleep 0.2
           done
           if [[ $RUNNER_OS == Linux ]]; then
+            PASSWD="$SMBD_PASSWORD" smbclient -g -L 127.0.0.1 -p 1445 -U "$(id -un)" \
+              --option='client min protocol=SMB3' >"$RUNNER_TEMP/share-list"
+            cat "$RUNNER_TEMP/share-list"
+            grep -q '^Disk|files|' "$RUNNER_TEMP/share-list"
+            grep -q '^Disk|archive|' "$RUNNER_TEMP/share-list"
             sudo mount -t cifs //127.0.0.1/files "$mnt" \
               -o "vers=3.1.1,port=1445,username=$(id -un),password=$SMBD_PASSWORD,uid=$(id -u),gid=$(id -g)"
           else
@@ -92,18 +102,34 @@ jobs:
         shell: pwsh
         run: |
           $ErrorActionPreference = 'Stop'
-          $ip = ((wsl -u smbtest -- hostname -I).Trim() -split '\s+')[0]
+          $stage = 'WSL network setup'
           $password = [guid]::NewGuid().ToString('N')
-          $server = Start-Process wsl -ArgumentList "-u smbtest -- env SMBD_PASSWORD=$password /home/smbtest/smbd -dir /home/smbtest/share -listen ${ip}:1445" -PassThru -NoNewWindow
+          Write-Output "::add-mask::$password"
+          $log = Join-Path $env:RUNNER_TEMP 'smbd.log'
           try {
+            # Use the native SMB port on the WSL VM. Only the temporary VM's
+            # port policy changes; smbd still starts and runs as smbtest.
+            wsl -u root -- sysctl -w net.ipv4.ip_unprivileged_port_start=445
+            if ($LASTEXITCODE) { throw 'Could not open port 445 to the WSL service user' }
+            $ip = ((wsl -u smbtest -- hostname -I).Trim() -split '\s+')[0]
+            if ($ip -notmatch '^\d+\.\d+\.\d+\.\d+$') { throw "Expected a WSL IPv4 address, got '$ip'" }
+            $stage = 'WSL daemon startup'
+            $server = Start-Process wsl.exe -ArgumentList "-u smbtest -- env SMBD_PASSWORD=$password /home/smbtest/smbd -dir /home/smbtest/share -listen ${ip}:445" -PassThru -NoNewWindow -RedirectStandardError $log
+            $ready = $false
             for ($i = 0; $i -lt 30; $i++) {
               $tcp = [Net.Sockets.TcpClient]::new()
-              try { $tcp.Connect($ip, 1445); break }
-              catch { if ($server.HasExited) { throw }; Start-Sleep -Milliseconds 500 }
+              try {
+                $connect = $tcp.ConnectAsync($ip, 445)
+                if ($connect.Wait(500) -and $tcp.Connected) { $ready = $true; break }
+              }
+              catch { if ($server.HasExited) { throw 'WSL daemon exited before it was ready' }; Start-Sleep -Milliseconds 500 }
               finally { $tcp.Dispose() }
             }
-            New-SmbMapping -LocalPath S: -RemotePath "\\$ip\files" -UserName smbtest -Password $password -TcpPort 1445 -Persistent $false
+            if (-not $ready) { throw 'Windows could not reach the WSL daemon on TCP 445' }
+            $stage = 'New-SmbMapping'
+            New-SmbMapping -LocalPath S: -RemotePath "\\$ip\files" -UserName smbtest -Password $password -Persistent $false
             try {
+              $stage = 'Windows SMB file operations'
               if (-not (Get-SmbConnection | Where-Object { $_.ShareName -eq 'files' -and $_.Dialect -like '3.*' })) { throw 'Expected an SMB3 session' }
               if ([IO.File]::ReadAllText('S:\reply') -cne 'server payload') { throw 'Server payload mismatch' }
               New-Item -Type Directory S:\sub
@@ -116,4 +142,10 @@ jobs:
               wsl -u smbtest -- test ! -e /home/smbtest/share/sub
               if ($LASTEXITCODE) { throw 'Backing directory still exists' }
             } finally { Remove-SmbMapping -LocalPath S: -Force }
-          } finally { wsl --shutdown }
+          } catch {
+            Write-Output "::error::${stage}: $($_.Exception.Message)"
+            throw
+          } finally {
+            if (Test-Path $log) { Get-Content $log }
+            wsl --shutdown
+          }
