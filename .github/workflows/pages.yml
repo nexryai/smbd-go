@@ -308,7 +308,11 @@ jobs:
               fi
               ebuild "/build/overlay/net-fs/smbd-go/smbd-go-$VERSION.ebuild" manifest
               emerge --oneshot --buildpkgonly "=net-fs/smbd-go-$VERSION" </dev/null
+              echo "::notice::binhost after buildpkgonly"
+              find /build/binhost -maxdepth 4 -type f -printf '::notice::%P %s\n' | head -20
               emaint binhost --fix
+              echo "::notice::binhost after emaint --fix"
+              find /build/binhost -maxdepth 4 -type f -printf '::notice::%P %s\n' | head -20
               emaint binhost --check
               mkdir -p /build/gpkg
               find /build/binhost -type f -name '*.gpkg.tar' -exec cp -L {} /build/gpkg/ \;
@@ -319,6 +323,8 @@ jobs:
                 echo "FEATURES=\"\${FEATURES} binpkg-request-signature\"" >> /etc/portage/make.conf
               fi
               emerge --oneshot --usepkgonly "=net-fs/smbd-go-$VERSION" </dev/null
+              echo "::notice::binhost after usepkgonly"
+              find /build/binhost -maxdepth 4 -type f -printf '::notice::%P %s\n' | head -20
               /usr/bin/smbd-go -help >/dev/null 2>&1
             '
           cp -r work/gentoo/binhost work/gentoo/distfiles work/gentoo/overlay out/gentoo/
