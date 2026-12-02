@@ -356,6 +356,7 @@ jobs:
           ARCHIVE_PASSPHRASE: ${{ secrets.PACKAGE_GPG_PASSPHRASE }}
         run: |
           set -euo pipefail
+          trap 'echo "::error::repository assembly failed at line $LINENO (exit $?)" >&2' ERR
           sudo apt-get update
           sudo apt-get install -y apt-utils dpkg-dev
           GNUPGHOME=$(mktemp -d)
@@ -392,6 +393,7 @@ jobs:
             done
             cp -r "$repo/gentoo/binhost" "public/gentoo/$arch"
           done
+          echo "::notice::Build signed APT metadata"
           (
             cd public/apt
             for arch in amd64 arm64; do
@@ -414,6 +416,7 @@ jobs:
             "${sign[@]}" --armor --detach-sign -o dists/stable/Release.gpg dists/stable/Release
             gpg --batch --verify dists/stable/InRelease
           )
+          echo "::notice::Build signed DNF metadata"
           docker run --rm \
             -e ARCHIVE_KEY -e ARCHIVE_PASSPHRASE \
             -v "$PWD/public/dnf:/repo" \
@@ -450,13 +453,17 @@ jobs:
           repo_gpgcheck=1
           gpgkey=$ARCHIVE_URL/smbd-go-archive-keyring.asc
           EOF
+          echo "::notice::Build signed pacman metadata"
           for dir in public/pacman/*/; do
             for pkg in "$dir"*.pkg.tar.zst; do
               "${sign[@]}" --detach-sign "$pkg"
             done
-            docker run --rm --user "$(id -u):$(id -g)" \
+            if ! docker run --rm --user "$(id -u):$(id -g)" \
               -v "$PWD/$dir:/repo" -w /repo archlinux:base \
-              bash -euc 'repo-add smbd-go.db.tar.gz ./*.pkg.tar.zst'
+              bash -euc 'pacman -Sy --noconfirm --needed libarchive zstd && repo-add smbd-go.db.tar.gz ./*.pkg.tar.zst' > /tmp/repo-add.log 2>&1; then
+              sed 's/^/::error::/' /tmp/repo-add.log
+              exit 1
+            fi
             for name in db files; do
               rm -f "$dir/smbd-go.$name" "$dir/smbd-go.$name.sig" "$dir/smbd-go.$name.tar.gz.old"
               cp "$dir/smbd-go.$name.tar.gz" "$dir/smbd-go.$name"
@@ -464,6 +471,7 @@ jobs:
               cp "$dir/smbd-go.$name.tar.gz.sig" "$dir/smbd-go.$name.sig"
             done
           done
+          echo "::notice::Build Gentoo binhost and overlay"
           gentoo=artifacts/packages-amd64/gentoo
           cp -r "$gentoo/distfiles" public/gentoo/
           tar -czf public/gentoo/smbd-go-overlay.tar.gz -C "$gentoo/overlay" .
