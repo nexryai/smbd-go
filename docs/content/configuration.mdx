@@ -30,6 +30,31 @@ smbd-go
 
 Sign in with the server account name (`id -un` on the server) and the SMB password you set. The package does not start a system service.
 
+## Run as a systemd user service
+
+Packages install `/usr/lib/systemd/user/smbd-go.service`. The unit runs in the service user's own systemd manager, reads `~/.config/smbd.yaml`, and takes the SMB password from `~/.config/smbd-go.env`. Do not use `sudo` or a system-wide unit.
+
+```bash
+mkdir -p "$HOME/.config"
+(umask 077; printf 'SMBD_PASSWORD=%s\n' 'YOUR_SMB_PASSWORD' >"$HOME/.config/smbd-go.env")
+systemctl --user daemon-reload
+systemctl --user enable --now smbd-go
+systemctl --user status smbd-go
+journalctl --user -u smbd-go -f
+```
+
+Use a quoted value if the password contains spaces or shell metacharacters. The environment file must remain readable only by its owner. `loginctl enable-linger "$USER"` is optional and starts the user manager at boot instead of only at login.
+
+For a single share, override the unit with `systemctl --user edit smbd-go`:
+
+```ini
+[Service]
+ExecStart=
+ExecStart=/usr/bin/smbd-go -dir %h/share -share files
+```
+
+Each OS user gets an independent service and listener. This is intentional: the server always runs with the permissions of the account that owns the exported files.
+
 ## Connect from a client
 
 From the same Linux host with `cifs-utils` installed:

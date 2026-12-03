@@ -1,0 +1,17 @@
+[Unit]
+Description=smbd-go SMB3 file server
+Documentation=https://nexryai.github.io/smbd-go/
+After=network.target
+
+[Service]
+Type=simple
+EnvironmentFile=-%h/.config/smbd-go.env
+ExecStart=/usr/bin/smbd-go
+Restart=on-failure
+RestartSec=5s
+TimeoutStopSec=15s
+NoNewPrivileges=yes
+PrivateTmp=yes
+
+[Install]
+WantedBy=default.target
