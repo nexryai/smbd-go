@@ -35,6 +35,7 @@ type session struct {
 	signer         *signing.Signer
 	dialect        uint16
 	preauth        [64]byte
+	remote         string
 	negotiatedHash [64]byte
 	signingContext bool
 	id             uint64
@@ -130,6 +131,7 @@ func (s *session) process(frame []byte) ([]byte, error) {
 		} else {
 			lastID = [16]byte{}
 		}
+		slog.Debug("SMB request", "remote", s.remote, "command", h.Command, "message_id", h.MessageId, "session_id", h.SessionId, "tree_id", h.TreeId, "dialect", s.dialect)
 		var reply []byte
 		var err error
 		if related && previous.Status != 0 {
@@ -138,7 +140,7 @@ func (s *session) process(frame []byte) ([]byte, error) {
 			reply, err = s.dispatch(&h, msg, &lastID)
 		}
 		h.Status = status(err)
-		slog.Debug("SMB response", "command", h.Command, "dialect", s.dialect, "status", fmt.Sprintf("%08x", h.Status))
+		slog.Debug("SMB response", "remote", s.remote, "command", h.Command, "message_id", h.MessageId, "dialect", s.dialect, "status", fmt.Sprintf("%08x", h.Status))
 		if err != nil && len(reply) == 0 {
 			reply = (&wire.ErrorResponse{}).Append(header())
 		}
@@ -272,6 +274,7 @@ func (s *session) dispatch(h *wire.Header, msg []byte, lastID *[16]byte) ([]byte
 		}
 		res, err := s.auth.Accept(context.Background(), tokenIn)
 		if err != nil {
+			slog.Warn("authentication rejected", "remote", s.remote, "error", err)
 			return nil, nt(wire.StatusLogonFailure)
 		}
 		if s.id == 0 {
@@ -292,8 +295,10 @@ func (s *session) dispatch(h *wire.Header, msg []byte, lastID *[16]byte) ([]byte
 		}
 		reply := (&wire.SessionSetupResponse{SecurityBuffer: token}).Append(header())
 		if res.Identity == nil {
+			slog.Debug("authentication challenge", "remote", s.remote)
 			return reply, nt(wire.StatusMoreProcessingRequired)
 		}
+		slog.Info("authentication succeeded", "remote", s.remote, "domain", res.Identity.Domain, "user", res.Identity.Username)
 		key := signing.DeriveSigningKey(res.SessionKey)
 		if s.dialect == wire.DialectSMB311 {
 			// SP800-108 counter mode; ksmbd_gen_smb311_signingkey uses
@@ -322,16 +327,20 @@ func (s *session) dispatch(h *wire.Header, msg []byte, lastID *[16]byte) ([]byte
 		}
 		if strings.EqualFold(parts[1], "IPC$") {
 			h.TreeId = s.addTree(-1)
+			slog.Info("share connected", "remote", s.remote, "share", "IPC$", "tree_id", h.TreeId)
 			return (&wire.TreeConnectResponse{ShareType: wire.ShareTypePipe, MaximalAccess: 0x1f01ff}).Append(header()), nil
 		}
 		for i, sh := range s.shares {
 			if strings.EqualFold(parts[1], sh.name) {
 				h.TreeId = s.addTree(i)
+				slog.Info("share connected", "remote", s.remote, "share", sh.name, "tree_id", h.TreeId)
 				return (&wire.TreeConnectResponse{ShareType: wire.ShareTypeDisk, MaximalAccess: 0x1f01ff}).Append(header()), nil
 			}
 		}
+		slog.Warn("share rejected", "remote", s.remote, "share", parts[1])
 		return nil, nt(wire.StatusBadNetworkName)
 	case wire.CmdLogoff:
+		slog.Info("session logoff", "remote", s.remote, "session_id", h.SessionId)
 		s.closeFiles(0)
 		clear(s.trees)
 		clear(s.pipes)
@@ -348,6 +357,7 @@ func (s *session) dispatch(h *wire.Header, msg []byte, lastID *[16]byte) ([]byte
 	}
 	switch h.Command {
 	case wire.CmdTreeDisconnect:
+		slog.Debug("share disconnected", "remote", s.remote, "tree_id", h.TreeId)
 		s.closeFiles(h.TreeId)
 		delete(s.trees, h.TreeId)
 		return wire.TreeDisconnectResponse{}.Append(header()), nil

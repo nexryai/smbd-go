@@ -5,6 +5,7 @@ import (
 	"errors"
 	"io"
 	"io/fs"
+	"log/slog"
 	"os"
 	"path"
 	"strings"
@@ -50,6 +51,7 @@ func (s *session) create(msg []byte, lastID *[16]byte, tree uint32, root *os.Roo
 	if err != nil {
 		return nil, err
 	}
+	slog.Debug("create requested", "remote", s.remote, "path", name, "disposition", r.CreateDisposition, "options", r.CreateOptions)
 	fi, err := root.Lstat(name)
 	exists := err == nil
 	if err != nil && !errors.Is(err, os.ErrNotExist) {
@@ -218,6 +220,7 @@ func (s *session) fileCommand(h *wire.Header, msg []byte, previous [16]byte) ([]
 	if f == nil || f.tree != h.TreeId {
 		return nil, nt(wire.StatusInvalidHandle)
 	}
+	slog.Debug("file operation", "remote", s.remote, "command", h.Command, "path", f.name)
 	switch h.Command {
 	case wire.CmdClose:
 		var r wire.CloseResponse

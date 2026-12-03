@@ -45,6 +45,8 @@ journalctl --user -u smbd-go -f
 
 Use a quoted value if the password contains spaces or shell metacharacters. The environment file must remain readable only by its owner. `loginctl enable-linger "$USER"` is optional and starts the user manager at boot instead of only at login.
 
+Connection, authentication, share, and disconnection events are logged at info level. Add `DEBUG_MODE=1` to `~/.config/smbd-go.env` for per-command and file-operation debug logs. Debug output does not include passwords or authentication tokens.
+
 For a single share, override the unit with `systemctl --user edit smbd-go`:
 
 ```ini

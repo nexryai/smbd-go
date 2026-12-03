@@ -26,7 +26,7 @@ The default listener is `127.0.0.1:1445`. To serve other hosts, bind to the IP a
 
 ## Install a package
 
-Prebuilt packages are available from the [smbd-go documentation](https://nexryai.github.io/smbd-go/installation/), which covers signed APT, DNF, and pacman repositories and a Gentoo binhost for x86-64 and ARM64. The packages include a systemd user unit; see the [documentation](https://nexryai.github.io/smbd-go/configuration/) for enabling it as the share owner.
+Prebuilt packages are available from the [smbd-go documentation](https://nexryai.github.io/smbd-go/installation/), which covers signed APT, DNF, and pacman repositories and a Gentoo binhost for x86-64 and ARM64. The packages include a systemd user unit; see the [documentation](https://nexryai.github.io/smbd-go/configuration/) for enabling it as the share owner. Set `DEBUG_MODE=1` in `~/.config/smbd-go.env` for per-command logs; connection, authentication, and share events are logged by default.
 
 ## Configure multiple shares
 

@@ -40,11 +40,9 @@ func main() {
 	dir := flag.String("dir", "", "directory to share")
 	share := flag.String("share", "files", "share name")
 	configPath := flag.String("config", "", "YAML config (default: ~/.config/smbd.yaml)")
-	debug := flag.Bool("debug", false, "log SMB command IDs and response statuses")
+	debug := flag.Bool("debug", false, "enable per-command debug logging (also DEBUG_MODE=1)")
 	flag.Parse()
-	if *debug {
-		slog.SetLogLoggerLevel(slog.LevelDebug)
-	}
+	setupLogging(*debug || debugMode())
 	if os.Getuid() == 0 || os.Geteuid() == 0 {
 		log.Fatal("run as the share owner, not root")
 	}
@@ -89,7 +87,7 @@ func main() {
 		log.Fatal(err)
 	}
 	for _, sh := range shares {
-		log.Printf("sharing %s as %s on %s (%s)", sh.root.Name(), sh.name, ln.Addr(), s.username)
+		slog.Info("sharing", "path", sh.root.Name(), "share", sh.name, "listen", ln.Addr().String(), "user", s.username)
 	}
 	slots := make(chan struct{}, 32)
 	for {
@@ -101,15 +99,22 @@ func main() {
 		go func() {
 			defer func() { <-slots }()
 			defer c.Close()
-			if err := s.serve(c); err != nil && !errors.Is(err, io.EOF) {
-				log.Printf("%s: %v", c.RemoteAddr(), err)
+			remote := c.RemoteAddr().String()
+			start := time.Now()
+			slog.Info("connection accepted", "remote", remote)
+			err := s.serve(c)
+			switch {
+			case err == nil || errors.Is(err, io.EOF):
+				slog.Info("connection closed", "remote", remote, "duration", time.Since(start).Round(time.Millisecond))
+			default:
+				slog.Warn("connection closed", "remote", remote, "duration", time.Since(start).Round(time.Millisecond), "error", err)
 			}
 		}()
 	}
 }
 
 func (s *service) serve(c net.Conn) error {
-	session := session{service: s, files: make(map[[16]byte]*handle), trees: make(map[uint32]int), auth: ntlmssp.NewServer(s, serverName)()}
+	session := session{service: s, remote: c.RemoteAddr().String(), files: make(map[[16]byte]*handle), trees: make(map[uint32]int), auth: ntlmssp.NewServer(s, serverName)()}
 	defer session.closeFiles(0)
 	fc := transport.NewFramedConn(c)
 	for {
@@ -126,4 +131,21 @@ func (s *service) serve(c net.Conn) error {
 			return err
 		}
 	}
+}
+
+func debugMode() bool {
+	switch strings.ToLower(strings.TrimSpace(os.Getenv("DEBUG_MODE"))) {
+	case "", "0", "false", "no", "off":
+		return false
+	default:
+		return true
+	}
+}
+
+func setupLogging(debug bool) {
+	level := slog.LevelInfo
+	if debug {
+		level = slog.LevelDebug
+	}
+	slog.SetDefault(slog.New(slog.NewTextHandler(os.Stderr, &slog.HandlerOptions{Level: level})))
 }
