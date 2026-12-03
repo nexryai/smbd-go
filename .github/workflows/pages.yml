@@ -175,10 +175,14 @@ jobs:
           %{_datadir}/licenses/smbd-go/NOTICE
           %{_prefix}/lib/systemd/user/smbd-go.service
           EOF
-          rpmbuild -bb --target "$LINUX_ARCH" --define "_topdir $rpmroot" \
+          if ! rpmbuild -bb --target "$LINUX_ARCH" --define "_topdir $rpmroot" \
             --define "_sourcedir $rpmroot" --define "_rpmdir $PWD/out/dnf" \
             --define "_builddir $PWD/work/build-rpm" \
-            --define "_buildrootdir $PWD/work/buildroot-rpm" "$rpmroot/smbd-go.spec"
+            --define "_buildrootdir $PWD/work/buildroot-rpm" "$rpmroot/smbd-go.spec" \
+            > /tmp/rpmbuild.log 2>&1; then
+            tail -40 /tmp/rpmbuild.log | sed 's/^/::error::/'
+            exit 1
+          fi
           test "$(rpm -qp --qf '%{ARCH}' out/dnf/$LINUX_ARCH/*.rpm)" = "$LINUX_ARCH"
           rpm -qpl out/dnf/$LINUX_ARCH/*.rpm | grep -Fx /usr/bin/smbd-go
           rpm -qpl out/dnf/$LINUX_ARCH/*.rpm | grep -Fx /usr/lib/systemd/user/smbd-go.service
