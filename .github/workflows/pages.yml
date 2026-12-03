@@ -165,16 +165,12 @@ jobs:
           %description
           Shares files under the permissions of the account that runs it.
           %install
-          find %{_sourcedir} -maxdepth 1 -printf 'SOURCE %f %y %s\n'
-          stat %{_sourcedir}/smbd-go || true
           mkdir -p %{buildroot}%{_bindir} %{buildroot}%{_datadir}/licenses/smbd-go %{buildroot}%{_prefix}/lib/systemd/user
-          echo "COPY-BEGIN"
-          cp -v %{_sourcedir}/smbd-go %{buildroot}%{_bindir}/smbd-go || { echo "COPY-FAILED $?"; exit 1; }
-          echo "COPY-DONE"
+          cp %{_topdir}/smbd-go %{buildroot}%{_bindir}/smbd-go
           chmod 0755 %{buildroot}%{_bindir}/smbd-go
-          cp %{_sourcedir}/LICENSE %{_sourcedir}/NOTICE %{buildroot}%{_datadir}/licenses/smbd-go/
+          cp %{_topdir}/LICENSE %{_topdir}/NOTICE %{buildroot}%{_datadir}/licenses/smbd-go/
           chmod 0644 %{buildroot}%{_datadir}/licenses/smbd-go/LICENSE %{buildroot}%{_datadir}/licenses/smbd-go/NOTICE
-          cp %{_sourcedir}/smbd-go.service %{buildroot}%{_prefix}/lib/systemd/user/smbd-go.service
+          cp %{_topdir}/smbd-go.service %{buildroot}%{_prefix}/lib/systemd/user/smbd-go.service
           chmod 0644 %{buildroot}%{_prefix}/lib/systemd/user/smbd-go.service
           %files
           %{_bindir}/smbd-go
