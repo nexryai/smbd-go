@@ -153,7 +153,8 @@ jobs:
           sudo apt-get update
           sudo apt-get install -y rpm
           rpmroot="$PWD/work/rpm"
-          cp work/smbd-go LICENSE NOTICE "$rpmroot/"
+          cp "work/smbd-go-$VERSION/$GO_ARCH/smbd-go" "$rpmroot/smbd-go"
+          cp LICENSE NOTICE packaging/systemd/smbd-go.service "$rpmroot/"
           cat > "$rpmroot/smbd-go.spec" <<EOF
           Name: smbd-go
           Version: $VERSION
