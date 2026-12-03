@@ -166,9 +166,12 @@ jobs:
           Shares files under the permissions of the account that runs it.
           %install
           mkdir -p %{buildroot}%{_bindir} %{buildroot}%{_datadir}/licenses/smbd-go %{buildroot}%{_prefix}/lib/systemd/user
-          install -m 0755 %{_sourcedir}/smbd-go %{buildroot}%{_bindir}/smbd-go
-          install -m 0644 %{_sourcedir}/LICENSE %{_sourcedir}/NOTICE %{buildroot}%{_datadir}/licenses/smbd-go/
-          install -m 0644 %{_sourcedir}/smbd-go.service %{buildroot}%{_prefix}/lib/systemd/user/smbd-go.service
+          cp %{_sourcedir}/smbd-go %{buildroot}%{_bindir}/smbd-go
+          chmod 0755 %{buildroot}%{_bindir}/smbd-go
+          cp %{_sourcedir}/LICENSE %{_sourcedir}/NOTICE %{buildroot}%{_datadir}/licenses/smbd-go/
+          chmod 0644 %{buildroot}%{_datadir}/licenses/smbd-go/LICENSE %{buildroot}%{_datadir}/licenses/smbd-go/NOTICE
+          cp %{_sourcedir}/smbd-go.service %{buildroot}%{_prefix}/lib/systemd/user/smbd-go.service
+          chmod 0644 %{buildroot}%{_prefix}/lib/systemd/user/smbd-go.service
           %files
           %{_bindir}/smbd-go
           %{_datadir}/licenses/smbd-go/LICENSE
