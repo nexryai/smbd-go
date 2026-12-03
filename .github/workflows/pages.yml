@@ -165,8 +165,10 @@ jobs:
           %description
           Shares files under the permissions of the account that runs it.
           %install
+          ls -la %{_sourcedir}
+          test -f %{_sourcedir}/smbd-go
           mkdir -p %{buildroot}%{_bindir} %{buildroot}%{_datadir}/licenses/smbd-go %{buildroot}%{_prefix}/lib/systemd/user
-          cp %{_sourcedir}/smbd-go %{buildroot}%{_bindir}/smbd-go
+          cp -v %{_sourcedir}/smbd-go %{buildroot}%{_bindir}/smbd-go
           chmod 0755 %{buildroot}%{_bindir}/smbd-go
           cp %{_sourcedir}/LICENSE %{_sourcedir}/NOTICE %{buildroot}%{_datadir}/licenses/smbd-go/
           chmod 0644 %{buildroot}%{_datadir}/licenses/smbd-go/LICENSE %{buildroot}%{_datadir}/licenses/smbd-go/NOTICE
