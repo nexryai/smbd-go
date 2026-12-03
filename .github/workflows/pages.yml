@@ -201,7 +201,7 @@ jobs:
             dir="work/arch-$arch"
             mkdir -p "$dir"
             cp "work/smbd-go-$VERSION/$goarch/smbd-go" "$dir/smbd-go"
-            cp LICENSE NOTICE "$dir/"
+            cp LICENSE NOTICE packaging/systemd/smbd-go.service "$dir/"
             cat > "$dir/PKGBUILD" <<EOF
           pkgname=smbd-go
           pkgver=$VERSION
