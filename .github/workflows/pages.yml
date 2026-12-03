@@ -180,7 +180,8 @@ jobs:
             --define "_builddir $PWD/work/build-rpm" \
             --define "_buildrootdir $PWD/work/buildroot-rpm" "$rpmroot/smbd-go.spec" \
             > /tmp/rpmbuild.log 2>&1; then
-            tail -40 /tmp/rpmbuild.log | sed 's/^/::error::/'
+            tail -100 /tmp/rpmbuild.log | sed 's/^/::error::/'
+            grep -iE 'error|failed|cannot|not found|no such' /tmp/rpmbuild.log | tail -30 | sed 's/^/::error::/'
             exit 1
           fi
           test "$(rpm -qp --qf '%{ARCH}' out/dnf/$LINUX_ARCH/*.rpm)" = "$LINUX_ARCH"
