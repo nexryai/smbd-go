@@ -22,8 +22,11 @@ jobs:
         include:
           - name: Linux server, Linux CIFS client
             os: ubuntu-24.04
+          # smbutil's share enumeration ignores the URL port, so the macOS
+          # client needs the server on 445. macOS lets the runner user bind it.
           - name: macOS server, macOS smbfs client
             os: macos-15
+            port: '445'
     runs-on: ${{ matrix.os }}
     timeout-minutes: 45
     steps:
@@ -46,6 +49,7 @@ jobs:
         env:
           SMBD_E2E: '1'
           SMBD_E2E_SERVER: ${{ runner.temp }}/smbd-go
+          SMBD_E2E_PORT: ${{ matrix.port }}
           SMBD_E2E_LOG: ${{ runner.temp }}/server.log
       - if: failure()
         uses: actions/upload-artifact@v7
@@ -81,8 +85,11 @@ jobs:
           limactl start --tty=false --name=smb --vm-type=vz --network=vzNAT --plain --cpus=3 --memory=4 template:ubuntu-24.04
           limactl copy "$RUNNER_TEMP/linux/smbd-go" "$RUNNER_TEMP/linux/smbd-e2e-backing" smb:/tmp/
           limactl shell --workdir / smb sudo install -m 755 /tmp/smbd-go /tmp/smbd-e2e-backing /usr/local/bin/
-          # The daemon runs as the unprivileged Lima user.
+          # The daemon runs as the unprivileged Lima user. Only the VM's port
+          # policy changes so that it can listen on 445, which smbutil's
+          # share enumeration requires.
           limactl shell --workdir / smb sh -c 'test "$(id -u)" != 0 && mkdir -m 700 /var/tmp/smbd-e2e'
+          limactl shell --workdir / smb sudo sysctl -w net.ipv4.ip_unprivileged_port_start=445
           ip=$(limactl shell --workdir / smb ip -4 -o addr show dev lima0 | awk '{ split($4, a, "/"); print a[1] }')
           echo "VM address: $ip"
           test -n "$ip"
@@ -92,7 +99,7 @@ jobs:
         run: go test ./internal/e2e -run '^TestSMB$' -count=1 -json -timeout 60m | go run ./internal/e2e/cmd/smbd-e2e-report
         env:
           SMBD_E2E: '1'
-          SMBD_E2E_PORT: '1445'
+          SMBD_E2E_PORT: '445'
           SMBD_E2E_SERVER_CMD: '["limactl","shell","--workdir","/","smb","env","SMBD_PASSWORD={password}","/usr/local/bin/smbd-go","-config","/var/tmp/smbd-e2e/smbd.yaml","-listen","{host}:{port}"]'
           SMBD_E2E_BACKING_CMD: '["limactl","shell","--workdir","/","smb","/usr/local/bin/smbd-e2e-backing","/var/tmp/smbd-e2e"]'
           SMBD_E2E_LOG: ${{ runner.temp }}/server.log

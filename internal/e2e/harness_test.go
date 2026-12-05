@@ -29,8 +29,10 @@ import (
 //	SMBD_E2E_SERVER_CMD=JSON   argv that starts smbd-go on another host;
 //	                           {password}, {host} and {port} are substituted
 //	SMBD_E2E_BACKING_CMD=JSON  argv running smbd-e2e-backing on that host
-//	SMBD_E2E_HOST, SMBD_E2E_PORT, SMBD_E2E_USER
+//	SMBD_E2E_HOST, SMBD_E2E_USER
 //	                           address and account of a remote server
+//	SMBD_E2E_PORT              server port (remote default 445, local default
+//	                           a free port); macOS share enumeration needs 445
 //	SMBD_E2E_LARGE_MIB         size of the large-file test (default 256)
 //	SMBD_E2E_LOG=PATH          also write the complete server log here
 //	SMBD_E2E_DEBUG=1           run the server with -debug
@@ -77,6 +79,11 @@ func newHarness(t *testing.T) *harness {
 			t.Fatal(err)
 		}
 		h.user, h.host, h.port = u.Username, "127.0.0.1", freePort(t)
+		if v := os.Getenv("SMBD_E2E_PORT"); v != "" {
+			if h.port, err = strconv.Atoi(v); err != nil {
+				t.Fatalf("SMBD_E2E_PORT=%q", v)
+			}
+		}
 		argv = []string{bin, "-config", filepath.Join(root, "smbd.yaml"), "-listen", net.JoinHostPort(h.host, strconv.Itoa(h.port))}
 		env = append(os.Environ(), "SMBD_PASSWORD="+h.password)
 	} else {
