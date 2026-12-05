@@ -57,6 +57,15 @@ ExecStart=/usr/bin/smbd-go -dir %h/share -share files
 
 Each OS user gets an independent service and listener. This is intentional: the server always runs with the permissions of the account that owns the exported files.
 
+The unit uses `ProtectSystem=full`: `/usr`, `/etc`, `/boot`, and `/efi` are read-only to the daemon. Shares in home directories, `/srv`, and other ordinary data locations retain their normal filesystem permissions. If an existing share under a protected directory needs write access, allow only that directory with `systemctl --user edit smbd-go`:
+
+```ini
+[Service]
+ReadWritePaths=/usr/local/share/smb-files
+```
+
+Restart with `systemctl --user restart smbd-go` after editing. Filesystem sandboxing for the user service relies on the kernel permitting unprivileged user namespaces. On older systemd releases that do not enable these namespaces automatically for user services, add `PrivateUsers=yes` to the override if the host permits them. To inspect the unit's configured protections, run `systemd-analyze --user security smbd-go.service`.
+
 ## Connect from a client
 
 From the same Linux host with `cifs-utils` installed:

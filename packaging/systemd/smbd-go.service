@@ -11,7 +11,26 @@ Restart=on-failure
 RestartSec=5s
 TimeoutStopSec=15s
 NoNewPrivileges=yes
+
 PrivateTmp=yes
+PrivateDevices=yes
+# Leave home directories and data mounts writable for configured shares.
+ProtectSystem=full
+ProtectControlGroups=yes
+ProtectKernelTunables=yes
+ProtectKernelModules=yes
+ProtectKernelLogs=yes
+ProtectClock=yes
+
+# Keep TCP (IPv4/IPv6), local sockets and network interface lookups available.
+RestrictAddressFamilies=AF_UNIX AF_INET AF_INET6 AF_NETLINK
+RestrictNamespaces=yes
+RestrictRealtime=yes
+LockPersonality=yes
+MemoryDenyWriteExecute=yes
+SystemCallArchitectures=native
+SystemCallFilter=~@clock @cpu-emulation @debug @module @mount @obsolete @raw-io @reboot @swap
+SystemCallErrorNumber=EPERM
 
 [Install]
 WantedBy=default.target
