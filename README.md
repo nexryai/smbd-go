@@ -51,4 +51,19 @@ smbclient -L 127.0.0.1 -p 1445 -U "$(id -un)"
 
 - SMB 3.0, 3.0.2, and 3.1.1 with NTLMv2 and mandatory AES-CMAC signing. SMB 3.1.1 uses SHA-512 preauthentication integrity. Signing does not encrypt file contents.
 - File and directory creation, listing, reads, writes, renames, and deletion. Filesystem operations are scoped with `os.Root` and use the service user's OS permissions.
-- Share enumeration (`NetrShareEnum`, levels 0 and 1). Kerberos, SMB encryption, distributed locks and leases, Windows ACLs, and alternate data streams are outside the current scope.
+- Share enumeration (`NetrShareEnum`, levels 0 and 1).
+
+## Testing
+
+`CGO_ENABLED=0 go test ./...` runs the unit tests. The end-to-end tests in `internal/e2e` mount the shares with the operating system's own SMB client and compare SHA-256 checksums on the mount and in the backing directory. On Linux they need `cifs-utils` and passwordless `sudo` for `mount`:
+
+```bash
+CGO_ENABLED=0 go build -o /tmp/smbd-go .
+SMBD_E2E=1 SMBD_E2E_SERVER=/tmp/smbd-go CGO_ENABLED=0 go test ./internal/e2e -run TestSMB -v
+```
+
+CI runs the same tests with the Linux, macOS, and Windows clients, including Linux servers in a Lima VM (macOS client) and in WSL 2 (Windows client).
+
+## Limitations
+
+- Kerberos, SMB encryption, distributed locks and leases, Windows ACLs, and alternate data streams are outside the current scope.

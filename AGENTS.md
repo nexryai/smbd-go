@@ -23,7 +23,11 @@
 | `smb2pdu.c`: `smb3_check_sign_req`, `smb3_set_sign_rsp` | 複合メッセージごとに、8 バイト境界のパディングを含めて署名・検証する。 |
 | `auth.c`: `ksmbd_gen_smb311_signingkey` | 事前認証トランスクリプトから SMB 3.1.1 の署名鍵を導出する。 |
 | `auth.c`: `ksmbd_build_ntlmssp_challenge_blob` | NTLMv2 のチャレンジで NetBIOS・DNS のターゲット属性を返す。 |
-| `vfs.c`: `ksmbd_vfs_rename` | 共有の範囲内で改名し、上書き禁止時は OS のアトミックな操作を使う。 |
+| `vfs.c`: `ksmbd_vfs_rename` | 共有の範囲内で改名し、上書き禁止時は OS のアトミックな操作を使う。改名先がシンボリックリンクなど共有に見せない種類なら拒否する。 |
+| `smb2pdu.c`: `smb2_open` | `FILE_CREATE` で既存の名前を開くと、種類の比較より先に `STATUS_OBJECT_NAME_COLLISION` を返す。 |
+| `smb2pdu.c`: `set_file_disposition_info` | 空でないディレクトリへの削除予約を `STATUS_DIRECTORY_NOT_EMPTY` で拒否する（CLOSE 時のエラーはクライアントに無視される）。 |
+| `smb2pdu.c`: `buffer_check_err`, `get_file_all_info` | 出力バッファが固定部分より小さければ `STATUS_INFO_LENGTH_MISMATCH`、末尾の名前だけ入らなければ切り詰めて `STATUS_BUFFER_OVERFLOW` を返す。 |
+| `smb2pdu.c`: `smb2_get_info_file`、`smb_common.c`: `smb_map_generic_desired_access` | Windows が問い合わせる EA・アクセス・位置・モード・アラインメント・ストリーム・圧縮の各情報クラスに応答する。 |
 
 ## パッケージとドキュメント
 
@@ -37,4 +41,15 @@
 
 ## テスト
 
-ローカルでは `CGO_ENABLED=0 go test ./...` を実行する。[ネイティブクライアントのワークフロー](.github/workflows/smb.yml) は Linux の CIFS、macOS の `mount_smbfs`、Windows の `net use` で共有をマウントし、読み書きした内容をクライアントと共有元の両方で確認する。Windows ジョブではサーバーを WSL 上で動かす。Linux ジョブでは `smbclient` で設定した両方の共有を列挙できることも確認する。
+ローカルでは `CGO_ENABLED=0 go test ./...` を実行する。エンドツーエンドテストは `internal/e2e` に Go で書き、シェルスクリプトは置かない。`SMBD_E2E=1` のときだけ動き、OS 標準の SMB クライアントでマウントした共有と、サーバー側の共有元ディレクトリの両方で SHA-256 を照合する。共有元は同じホストなら直接、VM 内なら `internal/e2e/cmd/smbd-e2e-backing` を `wsl` や `limactl shell` 越しに起動して調べる。
+
+[ネイティブクライアントのワークフロー](.github/workflows/smb.yml) は次の組み合わせで同じテストを実行する。
+
+| サーバー | クライアント |
+|---|---|
+| Linux (同一ホスト) | Linux の CIFS (`mount -t cifs`) |
+| macOS (同一ホスト) | macOS の smbfs (`mount_smbfs`) |
+| Linux (Intel Mac 上の Lima VM、vzNAT) | macOS の smbfs |
+| Linux (WSL 2) | Windows のリダイレクタ (`net use`) |
+
+テストはサイズ境界、シークと部分読み出し、編集と切り詰め、アトミックな置き換え、同一共有内の移動、異常系と権限、共有外へのシンボリックリンク、大量のエントリ、並行アクセス、タイムスタンプ、複数共有、巨大ファイル (`SMBD_E2E_LARGE_MIB`)、4 GiB を超えるスパースファイルを扱い、最後に再マウントして残したファイルを検証する。失敗したケースは、その間のサーバーのデバッグログとともに GitHub Actions のアノテーションに出る。
