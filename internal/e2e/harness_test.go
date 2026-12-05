@@ -13,6 +13,7 @@ import (
 	"os/exec"
 	"os/user"
 	"path/filepath"
+	"slices"
 	"strconv"
 	"strings"
 	"sync"
@@ -158,12 +159,35 @@ func (l *serverLog) mark() int {
 	return l.dropped + len(l.lines)
 }
 
-// since returns at most the last n lines logged after mark.
+// since returns at most the last n lines logged after mark, without the
+// fields that repeat on every line.
 func (l *serverLog) since(mark, n int) string {
 	l.mu.Lock()
 	defer l.mu.Unlock()
-	start := max(mark-l.dropped, 0, len(l.lines)-n)
-	return strings.Join(l.lines[start:], "\n")
+	var out []string
+	for i := len(l.lines) - 1; i >= max(mark-l.dropped, 0) && len(out) < n; i-- {
+		if line := compactLog(l.lines[i]); line != "" {
+			out = append(out, line)
+		}
+	}
+	slices.Reverse(out)
+	return strings.Join(out, "\n")
+}
+
+func compactLog(line string) string {
+	if strings.Contains(line, `msg="SMB request"`) {
+		return ""
+	}
+	var keep []string
+	for _, f := range strings.Fields(line) {
+		key, _, _ := strings.Cut(f, "=")
+		switch key {
+		case "time", "level", "remote", "session_id", "dialect", "tree_id":
+			continue
+		}
+		keep = append(keep, f)
+	}
+	return strings.Join(keep, " ")
 }
 
 func (l *serverLog) consume(r io.Reader) {
