@@ -28,7 +28,7 @@ jobs:
       - uses: actions/checkout@v7
         with:
           persist-credentials: false
-      - uses: actions/setup-go@v6
+      - uses: actions/setup-go@v7
         with:
           go-version-file: go.mod
       - name: Unit tests
@@ -40,7 +40,7 @@ jobs:
         run: sudo apt-get update && sudo apt-get install -y cifs-utils smbclient
       - run: go build -o "$RUNNER_TEMP/smbd-go" .
       - name: Mount with the native client and run the end-to-end tests
-        run: go test ./internal/e2e -run '^TestSMB$' -count=1 -v -timeout 40m
+        run: go test ./internal/e2e -run '^TestSMB$' -count=1 -json -timeout 40m | go run ./internal/e2e/cmd/smbd-e2e-report
         env:
           SMBD_E2E: '1'
           SMBD_E2E_SERVER: ${{ runner.temp }}/smbd-go
@@ -63,7 +63,7 @@ jobs:
       - uses: actions/checkout@v7
         with:
           persist-credentials: false
-      - uses: actions/setup-go@v6
+      - uses: actions/setup-go@v7
         with:
           go-version-file: go.mod
       - name: Build the Linux daemon and backing oracle
@@ -87,7 +87,7 @@ jobs:
           echo "SMBD_E2E_HOST=$ip" >>"$GITHUB_ENV"
           echo "SMBD_E2E_USER=$(limactl shell --workdir / smb id -un)" >>"$GITHUB_ENV"
       - name: Mount with the macOS client and run the end-to-end tests
-        run: go test ./internal/e2e -run '^TestSMB$' -count=1 -v -timeout 60m
+        run: go test ./internal/e2e -run '^TestSMB$' -count=1 -json -timeout 60m | go run ./internal/e2e/cmd/smbd-e2e-report
         env:
           SMBD_E2E: '1'
           SMBD_E2E_PORT: '1445'
@@ -112,7 +112,7 @@ jobs:
       - uses: actions/checkout@v7
         with:
           persist-credentials: false
-      - uses: actions/setup-go@v6
+      - uses: actions/setup-go@v7
         with:
           go-version-file: go.mod
       - name: Unit tests for the Windows client code
@@ -147,7 +147,7 @@ jobs:
           $ip = ((wsl -u smbtest -- hostname -I).Trim() -split '\s+')[0]
           if ($ip -notmatch '^\d+\.\d+\.\d+\.\d+$') { throw "Expected a WSL IPv4 address, got '$ip'" }
           $env:SMBD_E2E_HOST = $ip
-          go test ./internal/e2e -run '^TestSMB$' -count=1 -v -timeout 60m
+          go test ./internal/e2e -run '^TestSMB$' -count=1 -json -timeout 60m | go run ./internal/e2e/cmd/smbd-e2e-report
           if ($LASTEXITCODE) { exit $LASTEXITCODE }
         env:
           SMBD_E2E: '1'
