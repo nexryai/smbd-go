@@ -364,17 +364,28 @@ func testRenameAndMove(c *tc) {
 	moveTree("dest/moved", "dest/移動済み")
 	moveTree("dest/移動済み/a", "a-top")
 
-	// Renaming a file that is still open: writes through the handle land in
-	// the renamed file.
+	// Renaming a file that is still open. POSIX clients keep writing
+	// through the handle into the renamed file; Windows opens files without
+	// FILE_SHARE_DELETE and must refuse the rename until the handle closes.
 	f, err := os.Create(c.local("open.bin"))
 	c.ok(err)
 	p := Pattern(seedOf(c.dir, "open"))
 	_, err = io.Copy(f, p.Reader(0, 150000))
 	c.ok(err)
-	c.ok(os.Rename(c.local("open.bin"), c.local("sub/opened.bin")))
-	_, err = f.WriteAt(p.Bytes(150000, 150000), 150000)
-	c.ok(err)
-	c.ok(f.Close())
+	if windowsClient {
+		c.wantErr("rename a file open without FILE_SHARE_DELETE", os.Rename(c.local("open.bin"), c.local("sub/opened.bin")), nil)
+		c.expectBacking(c.remote("open.bin"), p.Sum(0, 150000), 150000)
+		c.expectGone("sub/opened.bin")
+		_, err = f.WriteAt(p.Bytes(150000, 150000), 150000)
+		c.ok(err)
+		c.ok(f.Close())
+		c.ok(os.Rename(c.local("open.bin"), c.local("sub/opened.bin")))
+	} else {
+		c.ok(os.Rename(c.local("open.bin"), c.local("sub/opened.bin")))
+		_, err = f.WriteAt(p.Bytes(150000, 150000), 150000)
+		c.ok(err)
+		c.ok(f.Close())
+	}
 	c.expect("sub/opened.bin", p.Sum(0, 300000), 300000)
 	c.expectGone("open.bin")
 

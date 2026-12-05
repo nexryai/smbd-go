@@ -208,6 +208,17 @@ func (l *serverLog) consume(r io.Reader) {
 	}
 }
 
+func (l *serverLog) contains(substr string) bool {
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	for _, line := range l.lines {
+		if strings.Contains(line, substr) {
+			return true
+		}
+	}
+	return false
+}
+
 func (l *serverLog) tail() string { return l.since(0, 60) }
 
 func (h *harness) startServer(t *testing.T, argv, env []string) {
@@ -245,14 +256,13 @@ func (h *harness) startServer(t *testing.T, argv, env []string) {
 			h.log.file.Close()
 		}
 	})
+	// smbd-go logs the shares after net.Listen succeeds. Waiting for that
+	// line instead of dialing works even where this test binary may not
+	// reach the VM directly (macOS local network privacy), while the
+	// system SMB client can.
 	addr := net.JoinHostPort(h.host, strconv.Itoa(h.port))
 	deadline := time.Now().Add(90 * time.Second)
-	for {
-		c, err := net.DialTimeout("tcp", addr, time.Second)
-		if err == nil {
-			c.Close()
-			return
-		}
+	for !h.log.contains("msg=sharing") {
 		select {
 		case err := <-exited:
 			exited <- err
@@ -260,7 +270,7 @@ func (h *harness) startServer(t *testing.T, argv, env []string) {
 		default:
 		}
 		if time.Now().After(deadline) {
-			t.Fatalf("server did not listen on %s: %v\n%s", addr, err, h.log.tail())
+			t.Fatalf("server did not start listening on %s:\n%s", addr, h.log.tail())
 		}
 		time.Sleep(250 * time.Millisecond)
 	}
