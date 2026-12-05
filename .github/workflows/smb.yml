@@ -23,10 +23,12 @@ jobs:
           - name: Linux server, Linux CIFS client
             os: ubuntu-24.04
           # smbutil's share enumeration ignores the URL port, so the macOS
-          # client needs the server on 445. macOS lets the runner user bind it.
+          # client needs 445. The runner user cannot bind it on loopback;
+          # pf redirects it to the unprivileged listener.
           - name: macOS server, macOS smbfs client
             os: macos-15
             port: '445'
+            listen-port: '1445'
     runs-on: ${{ matrix.os }}
     timeout-minutes: 45
     steps:
@@ -44,12 +46,16 @@ jobs:
       - if: runner.os == 'Linux'
         run: sudo apt-get update && sudo apt-get install -y cifs-utils smbclient
       - run: go build -o "$RUNNER_TEMP/smbd-go" .
+      - name: Redirect loopback port 445 to the unprivileged listener
+        if: matrix.listen-port
+        run: echo 'rdr pass on lo0 inet proto tcp from any to 127.0.0.1 port ${{ matrix.port }} -> 127.0.0.1 port ${{ matrix.listen-port }}' | sudo pfctl -ef -
       - name: Mount with the native client and run the end-to-end tests
         run: go test ./internal/e2e -run '^TestSMB$' -count=1 -json -timeout 40m | go run ./internal/e2e/cmd/smbd-e2e-report
         env:
           SMBD_E2E: '1'
           SMBD_E2E_SERVER: ${{ runner.temp }}/smbd-go
           SMBD_E2E_PORT: ${{ matrix.port }}
+          SMBD_E2E_LISTEN_PORT: ${{ matrix.listen-port }}
           SMBD_E2E_LOG: ${{ runner.temp }}/server.log
       - if: failure()
         uses: actions/upload-artifact@v7
