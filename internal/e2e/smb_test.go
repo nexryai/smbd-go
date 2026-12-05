@@ -10,6 +10,7 @@ import (
 	"os"
 	"path"
 	"slices"
+	"strings"
 	"sync"
 	"testing"
 	"time"
@@ -335,10 +336,17 @@ func testRenameAndMove(c *tc) {
 		c.expectGone(from)
 		next := map[string]string{}
 		for rel, s := range files {
+			if !strings.HasPrefix(rel, from+"/") {
+				next[rel] = s
+				continue
+			}
 			moved := to + rel[len(from):]
 			c.expect(moved, s, sizes[rel])
 			next[moved] = s
 			sizes[moved] = sizes[rel]
+		}
+		for rel, s := range next {
+			c.expect(rel, s, sizes[rel])
 		}
 		files = next
 	}
@@ -826,13 +834,17 @@ func testSparseBeyond4GiB(c *tc) {
 		if _, err := r.ReadAt(got, ch.off); err != nil && !errors.Is(err, io.EOF) {
 			c.Fatalf("ReadAt(%d): %v", ch.off, err)
 		}
-		if SumBytes(got) != SumBytes(ch.data) {
-			c.Fatalf("client chunk at %d differs", ch.off)
-		}
 		bsum, bn, err := c.h.backing.HashRange(c.remote("sparse.bin"), ch.off, n)
 		c.ok(err)
 		if bsum != SumBytes(ch.data) || bn != n {
-			c.Fatalf("backing chunk at %d differs", ch.off)
+			c.Errorf("backing chunk at %d: sha256 %s (%d bytes), want %s", ch.off, bsum, bn, SumBytes(ch.data))
+		}
+		if i := firstDiff(got, ch.data); i >= 0 {
+			c.Fatalf("client chunk at %d: sha256 %s, want %s; first difference at file offset %d (got %#x, want %#x)",
+				ch.off, SumBytes(got), SumBytes(ch.data), ch.off+int64(i), got[i], ch.data[i])
+		}
+		if c.Failed() {
+			c.FailNow()
 		}
 		if ch.off >= 4096 {
 			hole := make([]byte, 4096)

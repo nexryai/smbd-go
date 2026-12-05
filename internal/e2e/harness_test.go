@@ -145,9 +145,25 @@ func freePort(t *testing.T) int {
 // serverLog keeps the tail of the server output for failure reports and
 // optionally mirrors the whole stream to SMBD_E2E_LOG.
 type serverLog struct {
-	mu    sync.Mutex
-	lines []string
-	file  *os.File
+	mu      sync.Mutex
+	lines   []string
+	dropped int
+	file    *os.File
+}
+
+// mark returns a position for since.
+func (l *serverLog) mark() int {
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	return l.dropped + len(l.lines)
+}
+
+// since returns at most the last n lines logged after mark.
+func (l *serverLog) since(mark, n int) string {
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	start := max(mark-l.dropped, 0, len(l.lines)-n)
+	return strings.Join(l.lines[start:], "\n")
 }
 
 func (l *serverLog) consume(r io.Reader) {
@@ -159,18 +175,16 @@ func (l *serverLog) consume(r io.Reader) {
 			fmt.Fprintln(l.file, s.Text())
 		}
 		l.lines = append(l.lines, s.Text())
-		if len(l.lines) > 600 {
-			l.lines = append(l.lines[:0], l.lines[len(l.lines)-400:]...)
+		if len(l.lines) > 300000 {
+			n := len(l.lines) - 200000
+			l.lines = append(l.lines[:0], l.lines[n:]...)
+			l.dropped += n
 		}
 		l.mu.Unlock()
 	}
 }
 
-func (l *serverLog) tail() string {
-	l.mu.Lock()
-	defer l.mu.Unlock()
-	return strings.Join(l.lines, "\n")
-}
+func (l *serverLog) tail() string { return l.since(0, 60) }
 
 func (h *harness) startServer(t *testing.T, argv, env []string) {
 	if path := os.Getenv("SMBD_E2E_LOG"); path != "" {

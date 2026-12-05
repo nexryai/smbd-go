@@ -9,6 +9,8 @@ env:
   # Size of the large-file case; every case verifies SHA-256 on the client
   # mount and on the server's backing directory.
   SMBD_E2E_LARGE_MIB: '1024'
+  # Per-command server logs; failing cases print the part they produced.
+  SMBD_E2E_DEBUG: '1'
 
 jobs:
   # The server and the client run on the same host.

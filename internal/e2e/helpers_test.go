@@ -27,6 +27,12 @@ type tc struct {
 func (h *harness) begin(t *testing.T) *tc {
 	t.Helper()
 	c := &tc{T: t, h: h, dir: path.Base(t.Name())}
+	mark := h.log.mark()
+	t.Cleanup(func() {
+		if t.Failed() {
+			t.Logf("server log during %s:\n%s", t.Name(), h.log.since(mark, 150))
+		}
+	})
 	if err := os.Mkdir(c.local(""), 0700); err != nil {
 		t.Fatalf("create test directory through the client: %v", err)
 	}
@@ -105,8 +111,8 @@ func (c *tc) expect(rel, sum string, size int64) {
 
 func (c *tc) expectFile(share, rel, sum string, size int64) {
 	c.Helper()
-	c.expectClient(c.on(share, rel), sum, size)
 	c.expectBacking(c.remoteOn(share, rel), sum, size)
+	c.expectClient(c.on(share, rel), sum, size)
 }
 
 func (c *tc) expectClient(name, sum string, size int64) {
@@ -269,6 +275,19 @@ func (m *model) truncate(n int64) {
 }
 
 const windowsClient = runtime.GOOS == "windows"
+
+// firstDiff returns the index of the first differing byte, or -1.
+func firstDiff(a, b []byte) int {
+	for i := range min(len(a), len(b)) {
+		if a[i] != b[i] {
+			return i
+		}
+	}
+	if len(a) != len(b) {
+		return min(len(a), len(b))
+	}
+	return -1
+}
 
 func filepathJoin(dir, rel string) string { return filepath.Join(dir, filepath.FromSlash(rel)) }
 

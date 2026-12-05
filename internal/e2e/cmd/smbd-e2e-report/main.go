@@ -74,8 +74,8 @@ func annotate(title string, log string) {
 		keep = append(keep, strings.TrimRight(line, "\r"))
 	}
 	msg := strings.Join(keep, "\n")
-	if len(msg) > 6000 {
-		msg = "…" + msg[len(msg)-6000:]
+	if len(msg) > 12000 {
+		msg = "…" + msg[len(msg)-12000:]
 	}
 	r := strings.NewReplacer("%", "%25", "\r", "%0D", "\n", "%0A")
 	t := strings.NewReplacer("%", "%25", "\r", "%0D", "\n", "%0A", ":", "%3A", ",", "%2C")
