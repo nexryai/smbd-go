@@ -10,6 +10,7 @@ ExecStart=/usr/bin/smbd-go
 Restart=on-failure
 RestartSec=5s
 TimeoutStopSec=15s
+UMask=0077
 NoNewPrivileges=yes
 
 PrivateTmp=yes
@@ -21,15 +22,28 @@ ProtectKernelTunables=yes
 ProtectKernelModules=yes
 ProtectKernelLogs=yes
 ProtectClock=yes
+ProtectHostname=yes
+
+# Preserve procfs reads used by Go, but block writes and hide unused kernel data.
+BindReadOnlyPaths=/proc
+InaccessiblePaths=-/proc/interrupts -/proc/iomem -/proc/ioports -/proc/slabinfo
+InaccessiblePaths=-/proc/keys -/proc/key-users -/proc/sysvipc
+
+# The packaged daemon is a static binary and does not execute helpers.
+# Include paths mounted separately by the filesystem sandbox.
+NoExecPaths=/ -/usr -/etc -/boot -/efi -/tmp -/var/tmp -/dev/shm
+ExecPaths=/usr/bin/smbd-go
 
 # Keep TCP (IPv4/IPv6), local sockets and network interface lookups available.
 RestrictAddressFamilies=AF_UNIX AF_INET AF_INET6 AF_NETLINK
 RestrictNamespaces=yes
 RestrictRealtime=yes
+RestrictSUIDSGID=yes
 LockPersonality=yes
 MemoryDenyWriteExecute=yes
 SystemCallArchitectures=native
-SystemCallFilter=~@clock @cpu-emulation @debug @module @mount @obsolete @raw-io @reboot @swap
+SystemCallFilter=~@privileged @cpu-emulation @debug @mount @obsolete
+SystemCallFilter=~memfd_create process_madvise process_mrelease process_vm_readv process_vm_writev
 SystemCallErrorNumber=EPERM
 
 [Install]

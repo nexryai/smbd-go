@@ -66,6 +66,10 @@ ReadWritePaths=/usr/local/share/smb-files
 
 Restart with `systemctl --user restart smbd-go` after editing. Filesystem sandboxing for the user service relies on the kernel permitting unprivileged user namespaces. On older systemd releases that do not enable these namespaces automatically for user services, add `PrivateUsers=yes` to the override if the host permits them. To inspect the unit's configured protections, run `systemd-analyze --user security smbd-go.service`.
 
+The unit mounts `/proc` read-only and hides selected kernel information such as `/proc/keys`. The daemon can still read its own process information and the kernel's TCP backlog setting. This does not change which process IDs are visible.
+
+The unit allows execution of the packaged static binary at `/usr/bin/smbd-go`. If an override runs a different static build, add its absolute path with `ExecPaths=`. Shared files can still be read and written over SMB, including executable files.
+
 ## Connect from a client
 
 From the same Linux host with `cifs-utils` installed:
