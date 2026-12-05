@@ -17,11 +17,18 @@ type event struct {
 	Package string
 	Test    string
 	Output  string
+	Elapsed float64
+}
+
+type result struct {
+	test, action string
+	elapsed      float64
 }
 
 func main() {
 	output := map[string]*strings.Builder{}
 	failed, passed := 0, 0
+	var results []result
 	s := bufio.NewScanner(os.Stdin)
 	s.Buffer(make([]byte, 1<<20), 16<<20)
 	for s.Scan() {
@@ -31,6 +38,9 @@ func main() {
 			continue
 		}
 		key := e.Package + " " + e.Test
+		if e.Test != "" && (e.Action == "pass" || e.Action == "fail" || e.Action == "skip") {
+			results = append(results, result{e.Test, e.Action, e.Elapsed})
+		}
 		switch e.Action {
 		case "output":
 			fmt.Print(e.Output)
@@ -59,8 +69,27 @@ func main() {
 			}
 		}
 	}
+	writeSummary(results)
 	if failed > 0 || passed == 0 {
 		os.Exit(1)
+	}
+}
+
+// writeSummary appends a table of test results to the job summary.
+func writeSummary(results []result) {
+	path := os.Getenv("GITHUB_STEP_SUMMARY")
+	if path == "" || len(results) == 0 {
+		return
+	}
+	f, err := os.OpenFile(path, os.O_WRONLY|os.O_APPEND|os.O_CREATE, 0o644)
+	if err != nil {
+		fmt.Fprintln(os.Stderr, err)
+		return
+	}
+	defer f.Close()
+	fmt.Fprintf(f, "| Test | Result | Seconds |\n|---|---|---:|\n")
+	for _, r := range results {
+		fmt.Fprintf(f, "| %s | %s | %.1f |\n", r.test, r.action, r.elapsed)
 	}
 }
 
