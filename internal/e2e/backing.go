@@ -267,6 +267,16 @@ func (h *handler) do(r Request, resp *Response) error {
 		sort.Strings(names)
 		resp.Names = names
 		return err
+	case "truncate":
+		f, err := h.root.OpenFile(p, os.O_WRONLY|os.O_CREATE, 0600)
+		if err != nil {
+			return err
+		}
+		err = f.Truncate(r.N)
+		if cerr := f.Close(); err == nil {
+			err = cerr
+		}
+		return err
 	case "rename":
 		return h.root.Rename(p, path.Clean(r.Target))
 	default:
@@ -358,6 +368,12 @@ func (b *Backing) Symlink(target, p string, abs bool) error {
 func (b *Backing) List(p string) ([]string, error) {
 	resp, err := b.do(Request{Op: "list", Path: p})
 	return resp.Names, err
+}
+
+// Truncate creates p if needed and sets its size, leaving a sparse hole.
+func (b *Backing) Truncate(p string, size int64) error {
+	_, err := b.do(Request{Op: "truncate", Path: p, N: size})
+	return err
 }
 
 // Rename moves from to to on the host.

@@ -108,9 +108,14 @@ jobs:
         run: go test ./internal/e2e -run '^TestSMB$' -count=1 -json -timeout 60m | go run ./internal/e2e/cmd/smbd-e2e-report
         env:
           SMBD_E2E: '1'
-          # smbfs extends a file by writing zeros, which takes long through
-          # the nested VM's port forward for the 4 GiB sparse case.
-          SMBD_E2E_CASE_MINUTES: '30'
+          # smbfs extends a file by writing zeros in small synchronous
+          # requests, which would take hours through the nested VM's port
+          # forward. Here the host extends the 4 GiB sparse file and the
+          # client writes and reads across the 2 GiB and 4 GiB offsets; the
+          # other jobs, including the native macOS one, extend it through
+          # the client.
+          SMBD_E2E_SPARSE_EXTEND: server
+          SMBD_E2E_CASE_MINUTES: '20'
           SMBD_E2E_PORT: '445'
           SMBD_E2E_HOST: 127.0.0.1
           SMBD_E2E_SERVER_CMD: '["limactl","shell","--workdir","/","smb","env","SMBD_PASSWORD={password}","/usr/local/bin/smbd-go","-config","/var/tmp/smbd-e2e/smbd.yaml","-listen","0.0.0.0:1445"]'

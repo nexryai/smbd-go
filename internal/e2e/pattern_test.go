@@ -92,7 +92,13 @@ func TestBackingOracleOverStdio(t *testing.T) {
 	if got, n, err := cmd.Hash("files/empty"); err != nil || n != 0 || got != SumBytes(nil) {
 		t.Fatalf("empty file hash = %s %d %v", got, n, err)
 	}
-	if names, err := cmd.List("files"); err != nil || len(names) != 3 {
+	if err := cmd.Truncate("files/sparse", 1<<20); err != nil {
+		t.Fatal(err)
+	}
+	if got, n, err := cmd.Hash("files/sparse"); err != nil || n != 1<<20 || got != SumBytes(make([]byte, 1<<20)) {
+		t.Fatalf("sparse file hash = %s %d %v", got, n, err)
+	}
+	if names, err := cmd.List("files"); err != nil || len(names) != 4 {
 		t.Fatalf("list = %q, %v", names, err)
 	}
 	if err := cmd.RemoveAll("files/a"); err != nil {

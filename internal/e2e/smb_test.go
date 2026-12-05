@@ -856,13 +856,24 @@ func testLargeFile(c *tc) {
 	c.expectGone("moved/large.bin")
 }
 
-// testSparseBeyond4GiB extends a file past 4 GiB without writing the holes
-// and checks data around the 2 GiB and 4 GiB offset boundaries.
+// testSparseBeyond4GiB extends a file past 4 GiB with ftruncate and checks
+// data around the 2 GiB and 4 GiB offset boundaries. Linux and Windows send
+// only the new end of file; macOS smbfs fills the extension with zeros.
 func testSparseBeyond4GiB(c *tc) {
 	const size = 1<<32 + 1<<20 + 123
-	f, err := os.Create(c.local("sparse.bin"))
-	c.ok(err)
-	c.ok(f.Truncate(size))
+	var f *os.File
+	var err error
+	if os.Getenv("SMBD_E2E_SPARSE_EXTEND") == "server" {
+		// Where zero-filling 4 GiB through the client is impractical, the
+		// host extends the file and the client only writes and reads.
+		c.ok(c.h.backing.Truncate(c.remote("sparse.bin"), size))
+		f, err = os.OpenFile(c.local("sparse.bin"), os.O_RDWR, 0)
+		c.ok(err)
+	} else {
+		f, err = os.Create(c.local("sparse.bin"))
+		c.ok(err)
+		c.ok(f.Truncate(size))
+	}
 	type chunk struct {
 		off  int64
 		data []byte
