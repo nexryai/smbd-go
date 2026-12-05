@@ -41,7 +41,7 @@ func (h *harness) unmount(m *mount) error {
 }
 
 func (h *harness) checkDialect(m *mount) error {
-	script := fmt.Sprintf("Get-SmbConnection -ServerName '%s' -ShareName '%s' | Select-Object -ExpandProperty Dialect", h.host, m.share)
+	script := fmt.Sprintf("Get-SmbConnection -ServerName '%s' | Where-Object ShareName -eq '%s' | Select-Object -ExpandProperty Dialect", h.host, m.share)
 	out, err := run("powershell", "-NoProfile", "-NonInteractive", "-Command", script)
 	if err != nil {
 		return err

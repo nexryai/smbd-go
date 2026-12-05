@@ -313,10 +313,19 @@ func testRenameAndMove(c *tc) {
 	step("d.bin", "雪/深い/階層/日本語ファイル🌲.bin")
 	step("雪/深い/階層/日本語ファイル🌲.bin", "e.bin")
 
-	// A case-only rename must change the stored name.
-	step("e.bin", "CaseOnly.bin")
-	step("CaseOnly.bin", "caseonly.bin")
-	c.expectBackingNames("", "caseonly.bin", "sub", "雪")
+	// A case-only rename must change the stored name. Clients and backing
+	// file systems may ignore case on lookup, so compare exact listings.
+	caseStep := func(from, to string) {
+		c.Helper()
+		c.ok(os.Rename(c.local(from), c.local(to)))
+		c.expect(to, sum, 300000)
+		c.expectBackingNames("", to, "sub", "雪")
+		if names := c.clientList(""); len(names) != 3 || names[to] != 300000 {
+			c.Fatalf("client lists %v after renaming %s to %s", names, from, to)
+		}
+	}
+	caseStep("e.bin", "CaseOnly.bin")
+	caseStep("CaseOnly.bin", "caseonly.bin")
 
 	// Moving a directory carries the whole tree.
 	files := map[string]string{}
@@ -379,16 +388,20 @@ func testRenameAndMove(c *tc) {
 func testNoReplaceRename(c *tc) {
 	src := c.writePattern("src.bin", seedOf(c.dir, "src"), 100000)
 	dst := c.writePattern("dst.bin", seedOf(c.dir, "dst"), 70000)
-	err := renameNoReplace(c.local("src.bin"), c.local("dst.bin"))
+	// Probe with a free destination first: some clients only check for an
+	// existing destination locally and cannot send the request at all.
+	err := renameNoReplace(c.local("src.bin"), c.local("new.bin"))
 	if errors.Is(err, errNotSupported) {
-		c.Skip("this client cannot request a rename that refuses to replace")
+		c.expect("src.bin", src, 100000)
+		c.Skip("this client cannot send a rename that refuses to replace")
 	}
-	c.wantErr("rename onto an existing file without replace", err, fs.ErrExist)
-	c.expect("src.bin", src, 100000)
-	c.expect("dst.bin", dst, 70000)
-	c.ok(renameNoReplace(c.local("src.bin"), c.local("new.bin")))
+	c.ok(err)
 	c.expect("new.bin", src, 100000)
 	c.expectGone("src.bin")
+	err = renameNoReplace(c.local("new.bin"), c.local("dst.bin"))
+	c.wantErr("rename onto an existing file without replace", err, fs.ErrExist)
+	c.expect("new.bin", src, 100000)
+	c.expect("dst.bin", dst, 70000)
 	c.keep("new.bin", src, 100000)
 	c.keep("dst.bin", dst, 70000)
 }
