@@ -40,6 +40,12 @@ func (h *harness) unmount(m *mount) error {
 	return retry(10, func() error { _, err := run("net", "use", m.slot, "/delete", "/y"); return err })
 }
 
+// forceUnmount drops the drive mapping even with open handles.
+func (h *harness) forceUnmount(m *mount) error {
+	_, err := run("net", "use", m.slot, "/delete", "/y")
+	return err
+}
+
 func (h *harness) checkDialect(m *mount) error {
 	script := fmt.Sprintf("Get-SmbConnection -ServerName '%s' | Where-Object ShareName -eq '%s' | Select-Object -ExpandProperty Dialect", h.host, m.share)
 	out, err := run("powershell", "-NoProfile", "-NonInteractive", "-Command", script)

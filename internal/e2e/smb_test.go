@@ -43,9 +43,38 @@ func TestSMB(t *testing.T) {
 		{"SparseBeyond4GiB", testSparseBeyond4GiB},
 	}
 	for _, c := range cases {
-		t.Run(c.name, func(t *testing.T) { c.run(h.begin(t)) })
+		t.Run(c.name, func(t *testing.T) {
+			defer h.watchdog(t)()
+			c.run(h.begin(t))
+		})
 	}
-	t.Run("Remount", func(t *testing.T) { testRemount(t, h) })
+	t.Run("Remount", func(t *testing.T) {
+		defer h.watchdog(t)()
+		testRemount(t, h)
+	})
+}
+
+// watchdog fails a case that runs longer than SMBD_E2E_CASE_MINUTES
+// (default 15) and force-unmounts the shares: a client blocked on an
+// unresponsive server can otherwise hang in the kernel beyond go test's
+// own timeout. It returns a function that disarms it.
+func (h *harness) watchdog(t *testing.T) func() {
+	limit := 15 * time.Minute
+	if v := os.Getenv("SMBD_E2E_CASE_MINUTES"); v != "" {
+		if n, err := time.ParseDuration(v + "m"); err == nil && n > 0 {
+			limit = n
+		}
+	}
+	mark := h.log.mark()
+	timer := time.AfterFunc(limit, func() {
+		t.Errorf("%s did not finish within %v; server log:\n%s", t.Name(), limit, h.log.since(mark, 40))
+		for _, share := range shareNames {
+			if err := h.forceUnmount(h.mounts[share]); err != nil {
+				t.Errorf("force unmount %s: %v", share, err)
+			}
+		}
+	})
+	return func() { timer.Stop() }
 }
 
 // Sizes around the 512-byte sector, the 4 KiB page, the 64 KiB SMB I/O

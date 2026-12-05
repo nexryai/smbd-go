@@ -9,6 +9,8 @@ env:
   # Size of the large-file case; every case verifies SHA-256 on the client
   # mount and on the server's backing directory.
   SMBD_E2E_LARGE_MIB: '1024'
+  # A case running longer than this fails and force-unmounts the shares.
+  SMBD_E2E_CASE_MINUTES: '10'
   # Per-command server logs; failing cases print the part they produced.
   SMBD_E2E_DEBUG: '1'
 
@@ -73,7 +75,7 @@ jobs:
   lima:
     name: Linux server (Lima VM), macOS smbfs client
     runs-on: macos-15-intel
-    timeout-minutes: 75
+    timeout-minutes: 50
     steps:
       - uses: actions/checkout@v7
         with:
@@ -100,6 +102,7 @@ jobs:
           echo "SMBD_E2E_USER=$(limactl shell --workdir / smb id -un)" >>"$GITHUB_ENV"
           echo 'rdr pass on lo0 inet proto tcp from any to 127.0.0.1 port 445 -> 127.0.0.1 port 1445' | sudo pfctl -ef -
       - name: Mount with the macOS client and run the end-to-end tests
+        timeout-minutes: 35
         run: go test ./internal/e2e -run '^TestSMB$' -count=1 -json -timeout 30m | go run ./internal/e2e/cmd/smbd-e2e-report
         env:
           SMBD_E2E: '1'

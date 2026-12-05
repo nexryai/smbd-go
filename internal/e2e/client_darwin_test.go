@@ -41,6 +41,15 @@ func (h *harness) unmount(m *mount) error {
 
 var smbVersion = regexp.MustCompile(`SMB_VERSION\s+SMB_3`)
 
+// forceUnmount detaches the mount even while requests are blocked.
+func (h *harness) forceUnmount(m *mount) error {
+	_, err := run("diskutil", "unmount", "force", m.dir)
+	if err != nil {
+		_, err = run("umount", "-f", m.dir)
+	}
+	return err
+}
+
 func (h *harness) checkDialect(m *mount) error {
 	out, err := run("smbutil", "statshares", "-m", m.dir)
 	if err != nil {

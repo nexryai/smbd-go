@@ -42,6 +42,12 @@ func (h *harness) unmount(m *mount) error {
 	return retry(10, func() error { _, err := run("sudo", "-n", "umount", m.dir); return err })
 }
 
+// forceUnmount detaches the mount even while requests are blocked.
+func (h *harness) forceUnmount(m *mount) error {
+	_, err := run("sudo", "-n", "umount", "-f", "-l", m.dir)
+	return err
+}
+
 func (h *harness) checkDialect(m *mount) error {
 	data, err := os.ReadFile("/proc/self/mounts")
 	if err != nil {
