@@ -60,6 +60,11 @@ func (s *session) create(msg []byte, lastID *[16]byte, tree uint32, root *os.Roo
 	if exists && !fi.IsDir() && !fi.Mode().IsRegular() {
 		return nil, os.ErrPermission
 	}
+	// smb2_open reports a name collision for FILE_CREATE before it compares
+	// the requested and existing file types.
+	if exists && r.CreateDisposition == wire.FileCreate {
+		return nil, os.ErrExist
+	}
 	isDir := r.CreateOptions&wire.FileDirectoryFile != 0
 	if exists {
 		if isDir && !fi.IsDir() {
@@ -160,6 +165,33 @@ func (f *handle) checkName(root *os.Root) error {
 	}
 	return nil
 }
+
+// checkEmpty returns ENOTEMPTY (STATUS_DIRECTORY_NOT_EMPTY) for a directory
+// that still has entries, using a separate descriptor so that a running
+// directory enumeration on the handle keeps its position.
+func (f *handle) checkEmpty() error {
+	fi, err := f.f.Stat()
+	if err != nil || !fi.IsDir() {
+		return err
+	}
+	if err := f.checkName(f.root); err != nil {
+		return err
+	}
+	d, err := f.root.OpenFile(f.name, unix.O_DIRECTORY|unix.O_NOFOLLOW, 0)
+	if err != nil {
+		return err
+	}
+	defer d.Close()
+	names, err := d.Readdirnames(1)
+	if len(names) > 0 {
+		return syscall.ENOTEMPTY
+	}
+	if err != nil && !errors.Is(err, io.EOF) {
+		return err
+	}
+	return nil
+}
+
 func (f *handle) close(root *os.Root) error {
 	defer f.f.Close()
 	if !f.deletePending {
@@ -178,6 +210,11 @@ func (f *handle) rename(root *os.Root, to string, replace bool) error {
 		return err
 	}
 	if to == "." {
+		return os.ErrPermission
+	}
+	// Like ksmbd_vfs_rename, never replace a symlink or other entry that
+	// the share does not expose.
+	if fi, err := root.Lstat(to); err == nil && !fi.IsDir() && !fi.Mode().IsRegular() {
 		return os.ErrPermission
 	}
 	if replace {
@@ -220,7 +257,11 @@ func (s *session) fileCommand(h *wire.Header, msg []byte, previous [16]byte) ([]
 	if f == nil || f.tree != h.TreeId {
 		return nil, nt(wire.StatusInvalidHandle)
 	}
-	slog.Debug("file operation", "remote", s.remote, "command", h.Command, "path", f.name)
+	if h.Command == wire.CmdQueryInfo || h.Command == wire.CmdSetInfo {
+		slog.Debug("file operation", "remote", s.remote, "command", h.Command, "path", f.name, "info_type", b[2], "info_class", b[3])
+	} else {
+		slog.Debug("file operation", "remote", s.remote, "command", h.Command, "path", f.name)
+	}
 	switch h.Command {
 	case wire.CmdClose:
 		var r wire.CloseResponse

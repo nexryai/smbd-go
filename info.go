@@ -23,8 +23,15 @@ func (s *session) setInfo(f *handle, msg []byte) ([]byte, error) {
 		if len(b) < 1 {
 			return nil, nt(wire.StatusInvalidParameter)
 		}
-		if b[0]&1 != 0 && f.name == "." {
-			return nil, os.ErrPermission
+		if b[0]&1 != 0 {
+			if f.name == "." {
+				return nil, os.ErrPermission
+			}
+			// set_file_disposition_info refuses a non-empty directory here;
+			// a failure at close would be ignored by clients.
+			if err := f.checkEmpty(); err != nil {
+				return nil, err
+			}
 		}
 		f.deletePending = b[0]&1 != 0
 	case wire.FileEndOfFileInformation:
@@ -88,6 +95,9 @@ func (f *handle) queryInfo(b []byte) ([]byte, error) {
 	}
 	inode := uint64(fi.Sys().(*syscall.Stat_t).Ino)
 	var data []byte
+	// fixed is the part of a variable-length structure that must fit in
+	// the output buffer; the trailing name may be truncated.
+	fixed := -1
 	switch b[2] {
 	case wire.InfoFile:
 		name := encodeName(`\` + strings.ReplaceAll(f.name, "/", `\`))
@@ -100,6 +110,7 @@ func (f *handle) queryInfo(b []byte) ([]byte, error) {
 			data = le.AppendUint64(nil, inode)
 		case 9:
 			data = append(le.AppendUint32(nil, uint32(len(name))), name...)
+			fixed = 4
 		case wire.FileAllInformation:
 			data = basic.Append(nil)
 			data = standard.Append(data)
@@ -107,6 +118,7 @@ func (f *handle) queryInfo(b []byte) ([]byte, error) {
 			data = append(data, make([]byte, 24)...)
 			le.PutUint32(data[76:], 0x1f01ff)
 			data = append(le.AppendUint32(data, uint32(len(name))), name...)
+			fixed = 100
 		case wire.FileNetworkOpenInformation:
 			data = basic.Append(nil)[:32]
 			data = le.AppendUint64(data, standard.AllocationSize)
@@ -124,14 +136,37 @@ func (f *handle) queryInfo(b []byte) ([]byte, error) {
 		if err != nil {
 			return nil, err
 		}
+		switch b[3] {
+		case wire.FileFsVolumeInformation:
+			fixed = 18
+		case wire.FileFsAttributeInformation:
+			fixed = 12
+		}
 	default:
 		return nil, nt(wire.StatusNotSupported)
 	}
-	if len(data) > int(le.Uint32(b[4:])) {
-		return nil, nt(wire.StatusBufferTooSmall)
-	}
-	return wire.QueryInfoResponseAppend(header(), data), nil
+	return queryInfoReply(data, fixed, int(le.Uint32(b[4:])))
 }
+
+// queryInfoReply fits data into the client's output buffer. As in MS-FSA,
+// a buffer too small for the fixed part fails with
+// STATUS_INFO_LENGTH_MISMATCH (ksmbd's buffer_check_err), while a trailing
+// name is truncated with the STATUS_BUFFER_OVERFLOW warning. Windows queries
+// FileAllInformation with room for only a short name.
+func queryInfoReply(data []byte, fixed, limit int) ([]byte, error) {
+	if len(data) <= limit {
+		return wire.QueryInfoResponseAppend(header(), data), nil
+	}
+	if fixed < 0 || limit < fixed {
+		return nil, nt(statusInfoLengthMismatch)
+	}
+	return wire.QueryInfoResponseAppend(header(), data[:limit]), nt(statusBufferOverflow)
+}
+
+const (
+	statusInfoLengthMismatch = 0xc0000004
+	statusBufferOverflow     = 0x80000005
+)
 
 func (f *handle) fsInfo(class byte) ([]byte, error) {
 	var st unix.Statfs_t

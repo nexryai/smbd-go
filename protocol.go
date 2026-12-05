@@ -69,14 +69,15 @@ func status(err error) uint32 {
 		return e.Status
 	case errors.Is(err, os.ErrNotExist):
 		return wire.StatusObjectNameNotFound
+	// syscall.ENOTEMPTY also matches os.ErrExist, so test it first.
+	case errors.Is(err, syscall.ENOTEMPTY):
+		return 0xc0000101
 	case errors.Is(err, os.ErrExist):
 		return wire.StatusObjectNameCollision
 	case errors.Is(err, syscall.ENOTDIR):
 		return wire.StatusNotADirectory
 	case errors.Is(err, syscall.EISDIR):
 		return wire.StatusFileIsADirectory
-	case errors.Is(err, syscall.ENOTEMPTY):
-		return 0xc0000101
 	case errors.Is(err, io.EOF):
 		return wire.StatusEndOfFile
 	default:
@@ -134,7 +135,9 @@ func (s *session) process(frame []byte) ([]byte, error) {
 		slog.Debug("SMB request", "remote", s.remote, "command", h.Command, "message_id", h.MessageId, "session_id", h.SessionId, "tree_id", h.TreeId, "dialect", s.dialect)
 		var reply []byte
 		var err error
-		if related && previous.Status != 0 {
+		// Only error severity stops a related chain; warnings such as
+		// STATUS_BUFFER_OVERFLOW still return data.
+		if related && previous.Status>>30 == 3 {
 			err = nt(previous.Status)
 		} else {
 			reply, err = s.dispatch(&h, msg, &lastID)
