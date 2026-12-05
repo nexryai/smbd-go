@@ -461,7 +461,11 @@ func testPermissions(c *tc) {
 	_, err = os.OpenFile(c.local("readonly.bin"), os.O_RDWR, 0)
 	c.wantErr("open a read-only file for writing", err, fs.ErrPermission)
 	c.wantErr("overwrite a read-only file", os.WriteFile(c.local("readonly.bin"), []byte("x"), 0600), fs.ErrPermission)
-	c.expect("readonly.bin", ro, 65537)
+	// The backing file is authoritative. The Linux CIFS client caches a
+	// zero size after a refused O_TRUNC open until its attribute cache
+	// expires, so give the client view a few seconds.
+	c.expectBacking(c.remote("readonly.bin"), ro, 65537)
+	c.expectClientEventually(c.local("readonly.bin"), ro, 65537)
 
 	secret, err := b.WritePattern(c.remote("unreadable.bin"), seedOf(c.dir, "secret"), 4096)
 	c.ok(err)
@@ -824,7 +828,8 @@ func testSparseBeyond4GiB(c *tc) {
 		data []byte
 	}
 	var chunks []chunk
-	for i, off := range []int64{0, 1<<31 - 7, 1<<32 - 100, 1<<32 + 4096, size - 1000} {
+	// Non-overlapping chunks across the 2 GiB and 4 GiB boundaries.
+	for i, off := range []int64{0, 1<<31 - 7, 1<<32 - 100, 1<<32 + 256<<10, size - 1000} {
 		n := min(int64(65536+3), size-off)
 		b := Pattern(seedOf(c.dir, i)).Bytes(0, n)
 		if _, err := f.WriteAt(b, off); err != nil {

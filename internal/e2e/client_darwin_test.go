@@ -55,7 +55,11 @@ func (h *harness) checkDialect(m *mount) error {
 func (h *harness) listShares() ([]string, error) {
 	out, err := run("smbutil", "view", "-N", h.url(""))
 	if err != nil {
-		return nil, err
+		// The client explains enumeration failures only in the unified log.
+		logs, _ := run("log", "show", "--last", "1m", "--style", "compact", "--predicate",
+			`process == "smbutil" OR senderImagePath CONTAINS[c] "smb" OR subsystem CONTAINS[c] "smb"`)
+		lines := strings.Split(strings.TrimSpace(logs), "\n")
+		return nil, fmt.Errorf("%w\nunified log:\n%s", err, strings.Join(lines[max(0, len(lines)-25):], "\n"))
 	}
 	var names []string
 	for _, line := range strings.Split(out, "\n") {

@@ -13,6 +13,7 @@ import (
 	"slices"
 	"strings"
 	"testing"
+	"time"
 )
 
 // tc is one end-to-end case. It owns a directory in each share named after
@@ -127,6 +128,27 @@ func (c *tc) expectClient(name, sum string, size int64) {
 	got, n := c.clientSum(name)
 	if got != sum || n != size {
 		c.Fatalf("client %s: sha256 %s (%d bytes), want %s (%d bytes)", name, got, n, sum, size)
+	}
+}
+
+// expectClientEventually allows the client's attribute cache to expire
+// before it must report the expected contents.
+func (c *tc) expectClientEventually(name, sum string, size int64) {
+	c.Helper()
+	deadline := time.Now().Add(5 * time.Second)
+	for {
+		fi, err := os.Stat(name)
+		if err == nil && fi.Size() == size {
+			if got, n := c.clientSum(name); got == sum && n == size {
+				return
+			}
+		}
+		if time.Now().After(deadline) {
+			c.expectClient(name, sum, size)
+			return
+		}
+		c.Logf("client view of %s is stale (%v, %v); retrying", name, fi, err)
+		time.Sleep(500 * time.Millisecond)
 	}
 }
 
