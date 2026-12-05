@@ -75,7 +75,7 @@ jobs:
   lima:
     name: Linux server (Lima VM), macOS smbfs client
     runs-on: macos-15-intel
-    timeout-minutes: 50
+    timeout-minutes: 80
     steps:
       - uses: actions/checkout@v7
         with:
@@ -93,8 +93,10 @@ jobs:
       - name: Start an Ubuntu VM
         run: |
           brew install lima
+          # Ubuntu 26.04 has systemd 256 or later, so Lima carries SSH and
+          # the port forward over AF_VSOCK instead of the virtual network.
           limactl start --tty=false --name=smb --vm-type=vz --plain --cpus=3 --memory=4 \
-            --port-forward '1445:1445,static=true' template:ubuntu-24.04
+            --port-forward '1445:1445,static=true' template:ubuntu-26.04
           limactl copy "$RUNNER_TEMP/linux/smbd-go" "$RUNNER_TEMP/linux/smbd-e2e-backing" smb:/tmp/
           limactl shell --workdir / smb sudo install -m 755 /tmp/smbd-go /tmp/smbd-e2e-backing /usr/local/bin/
           # The daemon runs as the unprivileged Lima user.
@@ -102,10 +104,13 @@ jobs:
           echo "SMBD_E2E_USER=$(limactl shell --workdir / smb id -un)" >>"$GITHUB_ENV"
           echo 'rdr pass on lo0 inet proto tcp from any to 127.0.0.1 port 445 -> 127.0.0.1 port 1445' | sudo pfctl -ef -
       - name: Mount with the macOS client and run the end-to-end tests
-        timeout-minutes: 35
-        run: go test ./internal/e2e -run '^TestSMB$' -count=1 -json -timeout 30m | go run ./internal/e2e/cmd/smbd-e2e-report
+        timeout-minutes: 65
+        run: go test ./internal/e2e -run '^TestSMB$' -count=1 -json -timeout 60m | go run ./internal/e2e/cmd/smbd-e2e-report
         env:
           SMBD_E2E: '1'
+          # smbfs extends a file by writing zeros, which takes long through
+          # the nested VM's port forward for the 4 GiB sparse case.
+          SMBD_E2E_CASE_MINUTES: '30'
           SMBD_E2E_PORT: '445'
           SMBD_E2E_HOST: 127.0.0.1
           SMBD_E2E_SERVER_CMD: '["limactl","shell","--workdir","/","smb","env","SMBD_PASSWORD={password}","/usr/local/bin/smbd-go","-config","/var/tmp/smbd-e2e/smbd.yaml","-listen","0.0.0.0:1445"]'
