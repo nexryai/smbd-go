@@ -3,6 +3,8 @@ package main
 import (
 	"bytes"
 	"crypto/rand"
+	"fmt"
+	"log/slog"
 	"strings"
 
 	"github.com/sonroyaalmerol/go-smb-server/smb/wire"
@@ -43,6 +45,7 @@ func (s *session) pipeCommand(h *wire.Header, msg []byte, lastID *[16]byte) ([]b
 			return nil, nt(wire.StatusInvalidParameter)
 		}
 		name := strings.TrimLeft(decodeName(r.Name), `\`)
+		slog.Debug("pipe open", "remote", s.remote, "name", name)
 		if strings.HasPrefix(strings.ToLower(name), `pipe\`) {
 			name = name[5:]
 		}
@@ -155,6 +158,9 @@ func rpcReply(kind byte, call uint32, body []byte) []byte {
 }
 
 func (p *rpcPipe) call(msg []byte, shares []share) ([]byte, error) {
+	if len(msg) >= 16 {
+		slog.Debug("rpc request", "ptype", msg[2], "flags", msg[3], "drep", fmt.Sprintf("%x", msg[4:8]), "frag_length", le.Uint16(msg[8:]), "auth_length", le.Uint16(msg[10:]), "length", len(msg))
+	}
 	if len(msg) < 16 || msg[0] != 5 || msg[1] != 0 || msg[3]&3 != 3 || le.Uint32(msg[4:]) != 0x10 || int(le.Uint16(msg[8:])) != len(msg) || le.Uint16(msg[10:]) != 0 {
 		return nil, nt(wire.StatusInvalidParameter)
 	}
