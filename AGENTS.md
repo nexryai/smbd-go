@@ -49,7 +49,7 @@
 |---|---|
 | Linux (同一ホスト) | Linux の CIFS (`mount -t cifs`) |
 | macOS (同一ホスト) | macOS の smbfs (`mount_smbfs`) |
-| Linux (Intel Mac 上の Lima VM、vzNAT) | macOS の smbfs |
+| Linux (Intel Mac 上の Lima VM、静的ポート転送) | macOS の smbfs |
 | Linux (WSL 2) | Windows のリダイレクタ (`net use`) |
 
 テストはサイズ境界、シークと部分読み出し、編集と切り詰め、アトミックな置き換え、同一共有内の移動、異常系と権限、共有外へのシンボリックリンク、大量のエントリ、並行アクセス、タイムスタンプ、複数共有、巨大ファイル (`SMBD_E2E_LARGE_MIB`)、4 GiB を超えるスパースファイルを扱い、最後に再マウントして残したファイルを検証する。失敗したケースは、その間のサーバーのデバッグログとともに GitHub Actions のアノテーションに出る。
