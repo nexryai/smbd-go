@@ -20,6 +20,8 @@ type handle struct {
 	root          *os.Root
 	tree          uint32
 	name          string
+	access        uint32 // granted access mask, generic rights mapped
+	options       uint32 // CreateOptions
 	deletePending bool
 	pendingName   string
 	pattern       string
@@ -128,10 +130,29 @@ func (s *session) create(msg []byte, lastID *[16]byte, tree uint32, root *os.Roo
 		return nil, os.ErrPermission
 	}
 	rand.Read(lastID[:])
-	s.files[*lastID] = &handle{f: f, root: root, tree: tree, name: name, deletePending: pending}
+	s.files[*lastID] = &handle{f: f, root: root, tree: tree, name: name, access: mapAccess(r.DesiredAccess), options: r.CreateOptions, deletePending: pending}
 	basic, standard := attributes(fi)
 	resp := wire.CreateResponse{CreateAction: action, CreationTime: basic.CreationTime, LastAccessTime: basic.LastAccessTime, LastWriteTime: basic.LastWriteTime, ChangeTime: basic.ChangeTime, FileAttributes: basic.FileAttributes, AllocationSize: standard.AllocationSize, EndOfFile: standard.EndOfFile, FileId: *lastID}
 	return resp.Append(header()), nil
+}
+
+// mapAccess expands generic rights as smb_map_generic_desired_access does.
+// MAXIMUM_ALLOWED is reported as full access: the service user's OS
+// permissions decide what actually succeeds.
+func mapAccess(desired uint32) uint32 {
+	const (
+		genericRead    = 0x00120089
+		genericWrite   = 0x00120116
+		genericExecute = 0x001200a0
+		genericAll     = 0x001f01ff
+	)
+	access := desired &^ 0xf2000000
+	for bit, flags := range map[uint32]uint32{0x80000000: genericRead, 0x40000000: genericWrite, 0x20000000: genericExecute, 0x10000000: genericAll, 0x02000000: genericAll} {
+		if desired&bit != 0 {
+			access |= flags
+		}
+	}
+	return access
 }
 
 func attributes(fi os.FileInfo) (wire.FileBasicInformation, wire.FileStandardInformation) {

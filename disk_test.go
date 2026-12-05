@@ -105,3 +105,17 @@ func TestQueryInfoTruncatesOnlyTrailingNames(t *testing.T) {
 		}
 	}
 }
+
+func TestMapGenericAccess(t *testing.T) {
+	for desired, want := range map[uint32]uint32{
+		0x80000000: 0x00120089, // GENERIC_READ
+		0xc0000000: 0x0012019f, // GENERIC_READ | GENERIC_WRITE
+		0x10000000: 0x001f01ff, // GENERIC_ALL
+		0x02000000: 0x001f01ff, // MAXIMUM_ALLOWED
+		0x00100080: 0x00100080, // SYNCHRONIZE | FILE_READ_ATTRIBUTES
+	} {
+		if got := mapAccess(desired); got != want {
+			t.Errorf("mapAccess(%#x) = %#x, want %#x", desired, got, want)
+		}
+	}
+}

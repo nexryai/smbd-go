@@ -125,6 +125,29 @@ func (f *handle) queryInfo(b []byte) ([]byte, error) {
 			data = le.AppendUint64(data, standard.EndOfFile)
 			data = le.AppendUint32(data, basic.FileAttributes)
 			data = le.AppendUint32(data, 0)
+		case 7: // FileEaInformation: no extended attributes are exposed.
+			data = le.AppendUint32(nil, 0)
+		case 8: // FileAccessInformation
+			data = le.AppendUint32(nil, f.access)
+		case 14: // FilePositionInformation: I/O uses explicit offsets.
+			data = le.AppendUint64(nil, 0)
+		case 16: // FileModeInformation
+			data = le.AppendUint32(nil, f.options&0x100e)
+		case 17: // FileAlignmentInformation
+			data = le.AppendUint32(nil, 0)
+		case 22: // FileStreamInformation: only the unnamed data stream,
+			// omitted like get_file_stream_info when it does not fit.
+			if !fi.IsDir() && le.Uint32(b[4:]) >= 24+14 {
+				stream := encodeName("::$DATA")
+				data = le.AppendUint32(nil, 0)
+				data = le.AppendUint32(data, uint32(len(stream)))
+				data = le.AppendUint64(data, standard.EndOfFile)
+				data = le.AppendUint64(data, standard.AllocationSize)
+				data = append(data, stream...)
+			}
+		case 28: // FileCompressionInformation: not compressed.
+			data = le.AppendUint64(nil, standard.AllocationSize)
+			data = append(data, make([]byte, 8)...)
 		case 35:
 			data = le.AppendUint32(nil, basic.FileAttributes)
 			data = le.AppendUint32(data, 0)
