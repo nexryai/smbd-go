@@ -29,6 +29,8 @@ func main() {
 	output := map[string]*strings.Builder{}
 	failed, passed := 0, 0
 	var results []result
+	var started []string
+	finished := map[string]bool{}
 	s := bufio.NewScanner(os.Stdin)
 	s.Buffer(make([]byte, 1<<20), 16<<20)
 	for s.Scan() {
@@ -38,8 +40,12 @@ func main() {
 			continue
 		}
 		key := e.Package + " " + e.Test
+		if e.Test != "" && e.Action == "run" {
+			started = append(started, key)
+		}
 		if e.Test != "" && (e.Action == "pass" || e.Action == "fail" || e.Action == "skip") {
 			results = append(results, result{e.Test, e.Action, e.Elapsed})
+			finished[key] = true
 		}
 		switch e.Action {
 		case "output":
@@ -53,6 +59,13 @@ func main() {
 		case "fail":
 			if e.Test == "" {
 				failed++
+				// A timeout panic ends the binary without fail events for
+				// the tests that were running; their output ends with it.
+				for _, k := range started {
+					if !finished[k] && output[k] != nil {
+						annotateTail("unfinished: "+strings.TrimPrefix(k, e.Package+" "), output[k].String())
+					}
+				}
 			}
 			title := e.Test
 			if title == "" {
@@ -91,6 +104,14 @@ func writeSummary(results []result) {
 	for _, r := range results {
 		fmt.Fprintf(f, "| %s | %s | %.1f |\n", r.test, r.action, r.elapsed)
 	}
+}
+
+// annotateTail reports the end of a log, where a panic or hang shows.
+func annotateTail(title, log string) {
+	if len(log) > 3800 {
+		log = strings.ToValidUTF8(log[len(log)-3800:], "")
+	}
+	annotate(title, log)
 }
 
 func annotate(title string, log string) {
