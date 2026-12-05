@@ -6,82 +6,121 @@ permissions:
 
 env:
   CGO_ENABLED: '0'
+  # Size of the large-file case; every case verifies SHA-256 on the client
+  # mount and on the server's backing directory.
+  SMBD_E2E_LARGE_MIB: '1024'
 
 jobs:
-  unix:
+  # The server and the client run on the same host.
+  native:
+    name: ${{ matrix.name }}
     strategy:
       fail-fast: false
       matrix:
-        os: [ubuntu-24.04, macos-15]
+        include:
+          - name: Linux server, Linux CIFS client
+            os: ubuntu-24.04
+          - name: macOS server, macOS smbfs client
+            os: macos-15
     runs-on: ${{ matrix.os }}
-    timeout-minutes: 15
+    timeout-minutes: 45
     steps:
-      - uses: actions/checkout@v6
+      - uses: actions/checkout@v7
         with:
-          fetch-depth: 0
           persist-credentials: false
       - uses: actions/setup-go@v6
         with:
           go-version-file: go.mod
-      - run: go test ./... && go vet ./... && go build -o "$RUNNER_TEMP/smbd-go" .
+      - name: Unit tests
+        run: go vet ./... && go test ./...
+      - name: Vet the client code for the other platforms
+        if: runner.os == 'Linux'
+        run: GOOS=darwin go vet ./... && GOOS=windows go vet ./internal/e2e/...
       - if: runner.os == 'Linux'
         run: sudo apt-get update && sudo apt-get install -y cifs-utils smbclient
-      - name: Mount with the native client and exercise the share
-        shell: bash
-        run: |
-          set -euo pipefail
-          export SMBD_PASSWORD="$(openssl rand -hex 16)"
-          src="$RUNNER_TEMP/share"
-          mnt="$RUNNER_TEMP/mount"
-          mkdir "$src" "$mnt" "$RUNNER_TEMP/archive"
-          cat >"$RUNNER_TEMP/smbd-go.yaml" <<'EOF'
-          shares:
-            files: share
-            archive: archive
-          EOF
-          "$RUNNER_TEMP/smbd-go" -config "$RUNNER_TEMP/smbd-go.yaml" >"$RUNNER_TEMP/server.log" 2>&1 &
-          pid=$!
-          trap 'kill "$pid" || true; cat "$RUNNER_TEMP/server.log"' EXIT
-          for i in {1..50}; do
-            nc -z 127.0.0.1 1445 && break
-            kill -0 "$pid"; sleep 0.2
-          done
-          if [[ $RUNNER_OS == Linux ]]; then
-            PASSWD="$SMBD_PASSWORD" smbclient -g -L 127.0.0.1 -p 1445 -U "$(id -un)" \
-              --option='client min protocol=SMB3' >"$RUNNER_TEMP/share-list"
-            cat "$RUNNER_TEMP/share-list"
-            grep -q '^Disk|files|' "$RUNNER_TEMP/share-list"
-            grep -q '^Disk|archive|' "$RUNNER_TEMP/share-list"
-            sudo mount -t cifs //127.0.0.1/files "$mnt" \
-              -o "vers=3.1.1,port=1445,username=$(id -un),password=$SMBD_PASSWORD,uid=$(id -u),gid=$(id -g)"
-          else
-            mount_smbfs -N "//$(id -un):$SMBD_PASSWORD@127.0.0.1:1445/files" "$mnt"
-            smbutil statshares -m "$mnt" | grep -E 'SMB_VERSION[[:space:]]+SMB_3'
-          fi
-          mkdir "$mnt/sub"
-          printf 'SMB client payload\n' >"$mnt/sub/first"
-          mv "$mnt/sub/first" "$mnt/sub/renamed"
-          cmp "$mnt/sub/renamed" "$src/sub/renamed"
-          printf 'server payload\n' >"$src/reply"
-          cmp "$mnt/reply" "$src/reply"
-          rm "$mnt/sub/renamed"
-          rmdir "$mnt/sub"
-          test ! -e "$src/sub"
-          if [[ $RUNNER_OS == Linux ]]; then sudo umount "$mnt"; else umount "$mnt"; fi
-
-  windows:
-    runs-on: windows-2025
-    timeout-minutes: 25
-    steps:
-      - uses: actions/checkout@v6
+      - run: go build -o "$RUNNER_TEMP/smbd-go" .
+      - name: Mount with the native client and run the end-to-end tests
+        run: go test ./internal/e2e -run '^TestSMB$' -count=1 -v -timeout 40m
+        env:
+          SMBD_E2E: '1'
+          SMBD_E2E_SERVER: ${{ runner.temp }}/smbd-go
+          SMBD_E2E_LOG: ${{ runner.temp }}/server.log
+      - if: failure()
+        uses: actions/upload-artifact@v7
         with:
-          fetch-depth: 0
+          name: server-log-${{ matrix.os }}
+          path: ${{ runner.temp }}/server.log
+          if-no-files-found: ignore
+
+  # A Linux server in a Lima VM on an Intel Mac (nested virtualization is
+  # not available on the ARM runners), mounted by the macOS smbfs client
+  # over the VM's vzNAT address.
+  lima:
+    name: Linux server (Lima VM), macOS smbfs client
+    runs-on: macos-15-intel
+    timeout-minutes: 75
+    steps:
+      - uses: actions/checkout@v7
+        with:
           persist-credentials: false
       - uses: actions/setup-go@v6
         with:
           go-version-file: go.mod
-      - name: Build the Linux daemon for WSL
-        run: go build -o smbd-go .
+      - name: Build the Linux daemon and backing oracle
+        run: |
+          go build -o "$RUNNER_TEMP/linux/smbd-go" .
+          go build -o "$RUNNER_TEMP/linux/smbd-e2e-backing" ./internal/e2e/cmd/smbd-e2e-backing
+        env:
+          GOOS: linux
+          GOARCH: amd64
+      - name: Start an Ubuntu VM
+        run: |
+          brew install lima
+          limactl start --tty=false --name=smb --vm-type=vz --network=vzNAT --plain --cpus=3 --memory=4 template:ubuntu-24.04
+          limactl copy "$RUNNER_TEMP/linux/smbd-go" "$RUNNER_TEMP/linux/smbd-e2e-backing" smb:/tmp/
+          limactl shell --workdir / smb sudo install -m 755 /tmp/smbd-go /tmp/smbd-e2e-backing /usr/local/bin/
+          # The daemon runs as the unprivileged Lima user.
+          limactl shell --workdir / smb sh -c 'test "$(id -u)" != 0 && mkdir -m 700 /var/tmp/smbd-e2e'
+          ip=$(limactl shell --workdir / smb ip -4 -o addr show dev lima0 | awk '{ split($4, a, "/"); print a[1] }')
+          echo "VM address: $ip"
+          test -n "$ip"
+          echo "SMBD_E2E_HOST=$ip" >>"$GITHUB_ENV"
+          echo "SMBD_E2E_USER=$(limactl shell --workdir / smb id -un)" >>"$GITHUB_ENV"
+      - name: Mount with the macOS client and run the end-to-end tests
+        run: go test ./internal/e2e -run '^TestSMB$' -count=1 -v -timeout 60m
+        env:
+          SMBD_E2E: '1'
+          SMBD_E2E_PORT: '1445'
+          SMBD_E2E_SERVER_CMD: '["limactl","shell","--workdir","/","smb","env","SMBD_PASSWORD={password}","/usr/local/bin/smbd-go","-config","/var/tmp/smbd-e2e/smbd.yaml","-listen","{host}:{port}"]'
+          SMBD_E2E_BACKING_CMD: '["limactl","shell","--workdir","/","smb","/usr/local/bin/smbd-e2e-backing","/var/tmp/smbd-e2e"]'
+          SMBD_E2E_LOG: ${{ runner.temp }}/server.log
+      - if: failure()
+        uses: actions/upload-artifact@v7
+        with:
+          name: server-log-lima
+          path: ${{ runner.temp }}/server.log
+          if-no-files-found: ignore
+      - if: always()
+        run: limactl stop -f smb || true
+
+  # A Linux server in WSL 2, mapped as a drive by the Windows redirector.
+  windows:
+    name: Linux server (WSL 2), Windows client
+    runs-on: windows-2025
+    timeout-minutes: 75
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+      - uses: actions/setup-go@v6
+        with:
+          go-version-file: go.mod
+      - name: Unit tests for the Windows client code
+        run: go vet ./internal/e2e/... && go test ./internal/e2e/...
+      - name: Build the Linux daemon and backing oracle
+        run: |
+          go build -o wsl-bin/smbd-go .
+          go build -o wsl-bin/smbd-e2e-backing ./internal/e2e/cmd/smbd-e2e-backing
         env:
           GOOS: linux
           GOARCH: amd64
@@ -91,65 +130,37 @@ jobs:
           wsl-shell-user: smbtest
           wsl-version: 2
           set-as-default: 'true'
-      - name: Install daemon and create private backing directory
+      - name: Install the daemon for the unprivileged WSL user
         shell: wsl-bash {0}
         run: |
           test "$(id -u)" != 0
-          install -m 700 smbd-go "$HOME/smbd-go"
-          mkdir -m 700 "$HOME/share"
-          printf 'server payload' >"$HOME/share/reply"
-      - name: Map a drive with the Windows SMB client
+          install -m 700 wsl-bin/smbd-go wsl-bin/smbd-e2e-backing "$HOME/"
+          mkdir -m 700 "$HOME/e2e"
+      - name: Map drives with the Windows client and run the end-to-end tests
         shell: pwsh
         run: |
           $ErrorActionPreference = 'Stop'
-          $stage = 'WSL network setup'
-          $password = [guid]::NewGuid().ToString('N')
-          Write-Output "::add-mask::$password"
-          $log = Join-Path $env:RUNNER_TEMP 'smbd-go.log'
-          try {
-            # Use the native SMB port on the WSL VM. Only the temporary VM's
-            # port policy changes; smbd-go still starts and runs as smbtest.
-            wsl -u root -- sysctl -w net.ipv4.ip_unprivileged_port_start=445
-            if ($LASTEXITCODE) { throw 'Could not open port 445 to the WSL service user' }
-            $ip = ((wsl -u smbtest -- hostname -I).Trim() -split '\s+')[0]
-            if ($ip -notmatch '^\d+\.\d+\.\d+\.\d+$') { throw "Expected a WSL IPv4 address, got '$ip'" }
-            $stage = 'WSL daemon startup'
-            $server = Start-Process wsl.exe -ArgumentList "-u smbtest -- env SMBD_PASSWORD=$password /home/smbtest/smbd-go -debug -dir /home/smbtest/share -listen ${ip}:445" -PassThru -NoNewWindow -RedirectStandardError $log
-            $ready = $false
-            for ($i = 0; $i -lt 30; $i++) {
-              $tcp = [Net.Sockets.TcpClient]::new()
-              try {
-                $connect = $tcp.ConnectAsync($ip, 445)
-                if ($connect.Wait(500) -and $tcp.Connected) { $ready = $true; break }
-              }
-              catch { if ($server.HasExited) { throw 'WSL daemon exited before it was ready' }; Start-Sleep -Milliseconds 500 }
-              finally { $tcp.Dispose() }
-            }
-            if (-not $ready) { throw 'Windows could not reach the WSL daemon on TCP 445' }
-            $stage = 'net use'
-            $mapping = net.exe use S: "\\$ip\files" $password /user:GOSMBD\smbtest /persistent:no 2>&1
-            if ($LASTEXITCODE) { throw ($mapping -join ' ') }
-            try {
-              $stage = 'Windows SMB file operations'
-              if (-not (Get-SmbConnection | Where-Object { $_.ShareName -eq 'files' -and $_.Dialect -like '3.*' })) { throw 'Expected an SMB3 session' }
-              if ([IO.File]::ReadAllText('S:\reply') -cne 'server payload') { throw 'Server payload mismatch' }
-              New-Item -Type Directory S:\sub
-              [IO.File]::WriteAllText('S:\sub\first', 'Windows payload')
-              Rename-Item S:\sub\first renamed
-              if ([IO.File]::ReadAllText('S:\sub\renamed') -cne 'Windows payload') { throw 'Read mismatch' }
-              if ((wsl -u smbtest -- cat /home/smbtest/share/sub/renamed) -cne 'Windows payload') { throw 'Backing file mismatch' }
-              Remove-Item S:\sub\renamed
-              Remove-Item S:\sub
-              wsl -u smbtest -- test ! -e /home/smbtest/share/sub
-              if ($LASTEXITCODE) { throw 'Backing directory still exists' }
-            } finally { net.exe use S: /delete /y }
-          } catch {
-            Write-Output "::error::${stage}: $($_.Exception.Message)"
-            if (Test-Path $log) {
-              Get-Content $log -Tail 20 | ForEach-Object { Write-Output "::notice::$_" }
-            }
-            throw
-          } finally {
-            if (Test-Path $log) { Get-Content $log }
-            wsl --shutdown
-          }
+          # The Windows redirector connects to TCP 445. Only the temporary
+          # VM's port policy changes; smbd-go still runs as smbtest.
+          wsl -u root -- sysctl -w net.ipv4.ip_unprivileged_port_start=445
+          if ($LASTEXITCODE) { throw 'Could not open port 445 to the WSL service user' }
+          $ip = ((wsl -u smbtest -- hostname -I).Trim() -split '\s+')[0]
+          if ($ip -notmatch '^\d+\.\d+\.\d+\.\d+$') { throw "Expected a WSL IPv4 address, got '$ip'" }
+          $env:SMBD_E2E_HOST = $ip
+          go test ./internal/e2e -run '^TestSMB$' -count=1 -v -timeout 60m
+          if ($LASTEXITCODE) { exit $LASTEXITCODE }
+        env:
+          SMBD_E2E: '1'
+          SMBD_E2E_PORT: '445'
+          SMBD_E2E_USER: smbtest
+          SMBD_E2E_SERVER_CMD: '["wsl","-u","smbtest","--exec","/usr/bin/env","SMBD_PASSWORD={password}","/home/smbtest/smbd-go","-config","/home/smbtest/e2e/smbd.yaml","-listen","{host}:{port}"]'
+          SMBD_E2E_BACKING_CMD: '["wsl","-u","smbtest","--exec","/home/smbtest/smbd-e2e-backing","/home/smbtest/e2e"]'
+          SMBD_E2E_LOG: ${{ runner.temp }}\server.log
+      - if: failure()
+        uses: actions/upload-artifact@v7
+        with:
+          name: server-log-windows
+          path: ${{ runner.temp }}\server.log
+          if-no-files-found: ignore
+      - if: always()
+        run: wsl --shutdown

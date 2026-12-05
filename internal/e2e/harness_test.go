@@ -1,0 +1,329 @@
+package e2e
+
+import (
+	"bufio"
+	"crypto/rand"
+	"encoding/hex"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"io"
+	"net"
+	"os"
+	"os/exec"
+	"os/user"
+	"path/filepath"
+	"strconv"
+	"strings"
+	"sync"
+	"testing"
+	"time"
+)
+
+// The harness is configured through environment variables so that the same
+// tests run against a server on this host or inside a WSL or Lima VM:
+//
+//	SMBD_E2E=1                 enable the tests
+//	SMBD_E2E_SERVER=PATH       start this smbd-go binary locally
+//	SMBD_E2E_SERVER_CMD=JSON   argv that starts smbd-go on another host;
+//	                           {password}, {host} and {port} are substituted
+//	SMBD_E2E_BACKING_CMD=JSON  argv running smbd-e2e-backing on that host
+//	SMBD_E2E_HOST, SMBD_E2E_PORT, SMBD_E2E_USER
+//	                           address and account of a remote server
+//	SMBD_E2E_LARGE_MIB         size of the large-file test (default 256)
+//	SMBD_E2E_LOG=PATH          also write the complete server log here
+//	SMBD_E2E_DEBUG=1           run the server with -debug
+type harness struct {
+	host, user, password string
+	port                 int
+	backing              *Backing
+	large                int64
+	mounts               map[string]*mount
+	ledger               []kept
+	log                  *serverLog
+}
+
+type kept struct {
+	share, rel, sum string
+	size            int64
+}
+
+var shareNames = []string{"files", "archive"}
+
+func newHarness(t *testing.T) *harness {
+	if os.Getenv("SMBD_E2E") == "" {
+		t.Skip("set SMBD_E2E=1 to run the native-client end-to-end tests")
+	}
+	h := &harness{password: randomHex(16), large: 256, mounts: make(map[string]*mount), log: &serverLog{}}
+	addSecret(h.password)
+	if v := os.Getenv("SMBD_E2E_LARGE_MIB"); v != "" {
+		n, err := strconv.ParseInt(v, 10, 64)
+		if err != nil || n <= 0 {
+			t.Fatalf("SMBD_E2E_LARGE_MIB=%q", v)
+		}
+		h.large = n
+	}
+	h.large = h.large<<20 + 4321
+	var argv, env []string
+	var err error
+	if bin := os.Getenv("SMBD_E2E_SERVER"); bin != "" {
+		root := t.TempDir()
+		if h.backing, err = Local(root); err != nil {
+			t.Fatal(err)
+		}
+		u, err := user.Current()
+		if err != nil {
+			t.Fatal(err)
+		}
+		h.user, h.host, h.port = u.Username, "127.0.0.1", freePort(t)
+		argv = []string{bin, "-config", filepath.Join(root, "smbd.yaml"), "-listen", net.JoinHostPort(h.host, strconv.Itoa(h.port))}
+		env = append(os.Environ(), "SMBD_PASSWORD="+h.password)
+	} else {
+		h.host, h.user = os.Getenv("SMBD_E2E_HOST"), os.Getenv("SMBD_E2E_USER")
+		h.port = 445
+		if v := os.Getenv("SMBD_E2E_PORT"); v != "" {
+			if h.port, err = strconv.Atoi(v); err != nil {
+				t.Fatalf("SMBD_E2E_PORT=%q", v)
+			}
+		}
+		server, backing := jsonArgv(t, "SMBD_E2E_SERVER_CMD"), jsonArgv(t, "SMBD_E2E_BACKING_CMD")
+		if h.host == "" || h.user == "" {
+			t.Fatal("a remote server needs SMBD_E2E_HOST and SMBD_E2E_USER")
+		}
+		if h.backing, err = Remote(backing); err != nil {
+			t.Fatal(err)
+		}
+		r := strings.NewReplacer("{password}", h.password, "{host}", h.host, "{port}", strconv.Itoa(h.port))
+		for _, a := range server {
+			argv = append(argv, r.Replace(a))
+		}
+	}
+	t.Cleanup(func() {
+		if err := h.backing.Close(); err != nil {
+			t.Errorf("backing oracle: %v", err)
+		}
+	})
+	for _, dir := range append(shareNames, "outside") {
+		if err := h.backing.Mkdir(dir); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if err := h.backing.WriteBytes("smbd.yaml", []byte("shares:\n  files: files\n  archive: archive\n")); err != nil {
+		t.Fatal(err)
+	}
+	if os.Getenv("SMBD_E2E_DEBUG") != "" {
+		argv = append(argv, "-debug")
+	}
+	h.startServer(t, argv, env)
+	h.mountAll(t)
+	return h
+}
+
+func jsonArgv(t *testing.T, name string) []string {
+	var argv []string
+	if err := json.Unmarshal([]byte(os.Getenv(name)), &argv); err != nil || len(argv) == 0 {
+		t.Fatalf("%s must be a JSON array of strings: %v", name, err)
+	}
+	return argv
+}
+
+func randomHex(n int) string {
+	b := make([]byte, n)
+	rand.Read(b)
+	return hex.EncodeToString(b)
+}
+
+func freePort(t *testing.T) int {
+	ln, err := net.Listen("tcp", "127.0.0.1:0")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer ln.Close()
+	return ln.Addr().(*net.TCPAddr).Port
+}
+
+// serverLog keeps the tail of the server output for failure reports and
+// optionally mirrors the whole stream to SMBD_E2E_LOG.
+type serverLog struct {
+	mu    sync.Mutex
+	lines []string
+	file  *os.File
+}
+
+func (l *serverLog) consume(r io.Reader) {
+	s := bufio.NewScanner(r)
+	s.Buffer(make([]byte, 64<<10), 1<<20)
+	for s.Scan() {
+		l.mu.Lock()
+		if l.file != nil {
+			fmt.Fprintln(l.file, s.Text())
+		}
+		l.lines = append(l.lines, s.Text())
+		if len(l.lines) > 600 {
+			l.lines = append(l.lines[:0], l.lines[len(l.lines)-400:]...)
+		}
+		l.mu.Unlock()
+	}
+}
+
+func (l *serverLog) tail() string {
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	return strings.Join(l.lines, "\n")
+}
+
+func (h *harness) startServer(t *testing.T, argv, env []string) {
+	if path := os.Getenv("SMBD_E2E_LOG"); path != "" {
+		f, err := os.Create(path)
+		if err != nil {
+			t.Fatal(err)
+		}
+		h.log.file = f
+	}
+	cmd := exec.Command(argv[0], argv[1:]...)
+	cmd.Env = env
+	out, err := cmd.StdoutPipe()
+	if err != nil {
+		t.Fatal(err)
+	}
+	cmd.Stderr = cmd.Stdout
+	if err := cmd.Start(); err != nil {
+		t.Fatalf("start server: %v", err)
+	}
+	logged := make(chan struct{})
+	go func() { h.log.consume(out); close(logged) }()
+	exited := make(chan error, 1)
+	go func() { <-logged; exited <- cmd.Wait() }()
+	t.Cleanup(func() {
+		cmd.Process.Kill()
+		select {
+		case <-exited:
+		case <-time.After(10 * time.Second):
+		}
+		if t.Failed() {
+			t.Logf("server log tail:\n%s", h.log.tail())
+		}
+		if h.log.file != nil {
+			h.log.file.Close()
+		}
+	})
+	addr := net.JoinHostPort(h.host, strconv.Itoa(h.port))
+	deadline := time.Now().Add(90 * time.Second)
+	for {
+		c, err := net.DialTimeout("tcp", addr, time.Second)
+		if err == nil {
+			c.Close()
+			return
+		}
+		select {
+		case err := <-exited:
+			exited <- err
+			t.Fatalf("server exited before listening: %v\n%s", err, h.log.tail())
+		default:
+		}
+		if time.Now().After(deadline) {
+			t.Fatalf("server did not listen on %s: %v\n%s", addr, err, h.log.tail())
+		}
+		time.Sleep(250 * time.Millisecond)
+	}
+}
+
+type mount struct {
+	share, dir string
+	// slot is the platform's mount point or drive letter.
+	slot string
+}
+
+func (h *harness) mountAll(t *testing.T) {
+	for i, share := range shareNames {
+		m, err := h.mount(share, i)
+		if err != nil {
+			t.Fatalf("mount %s: %v", share, err)
+		}
+		h.mounts[share] = m
+		t.Cleanup(func() {
+			if err := h.unmount(m); err != nil {
+				t.Errorf("unmount %s: %v", share, err)
+			}
+			releaseSlot(m)
+		})
+		if err := h.checkDialect(m); err != nil {
+			t.Fatalf("%s: %v", share, err)
+		}
+	}
+}
+
+// remount drops every client mount and mounts the shares again, so that
+// following reads cannot be served from the client's caches.
+func (h *harness) remount(t *testing.T) {
+	for _, share := range shareNames {
+		m := h.mounts[share]
+		if err := h.unmount(m); err != nil {
+			t.Fatalf("unmount %s: %v", share, err)
+		}
+	}
+	for _, share := range shareNames {
+		m := h.mounts[share]
+		if err := h.mountAt(m); err != nil {
+			t.Fatalf("remount %s: %v", share, err)
+		}
+		if err := h.checkDialect(m); err != nil {
+			t.Fatalf("%s: %v", share, err)
+		}
+	}
+}
+
+func (h *harness) mount(share string, index int) (*mount, error) {
+	m := &mount{share: share}
+	if err := newSlot(m, index); err != nil {
+		return nil, err
+	}
+	if err := h.mountAt(m); err != nil {
+		releaseSlot(m)
+		return nil, err
+	}
+	return m, nil
+}
+
+func run(name string, args ...string) (string, error) {
+	out, err := exec.Command(name, args...).CombinedOutput()
+	if err != nil {
+		return string(out), fmt.Errorf("%s %s: %w: %s", name, strings.Join(redact(args), " "), err, strings.TrimSpace(string(out)))
+	}
+	return string(out), nil
+}
+
+var secrets []string
+var secretsMu sync.Mutex
+
+func addSecret(s string) {
+	secretsMu.Lock()
+	secrets = append(secrets, s)
+	secretsMu.Unlock()
+}
+
+func redact(args []string) []string {
+	secretsMu.Lock()
+	defer secretsMu.Unlock()
+	out := make([]string, len(args))
+	for i, a := range args {
+		for _, s := range secrets {
+			a = strings.ReplaceAll(a, s, "****")
+		}
+		out[i] = a
+	}
+	return out
+}
+
+func retry(attempts int, f func() error) error {
+	var err error
+	for i := 0; i < attempts; i++ {
+		if err = f(); err == nil {
+			return nil
+		}
+		time.Sleep(time.Second)
+	}
+	return err
+}
+
+var errNotSupported = errors.New("not supported by this client")
