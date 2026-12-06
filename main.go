@@ -26,6 +26,7 @@ type service struct {
 	shares             []share
 	username, password string
 	guid               [16]byte
+	encryption         string
 }
 
 func (s *service) LookupNTOWFv2(_ context.Context, domain, user string) ([]byte, error) {
@@ -40,6 +41,7 @@ func main() {
 	dir := flag.String("dir", "", "directory to share")
 	share := flag.String("share", "files", "share name")
 	configPath := flag.String("config", "", "YAML config (default: ~/.config/smbd.yaml)")
+	encryptionMode := flag.String("encryption", "", "SMB3 encryption: auto, required, or off (default auto)")
 	debug := flag.Bool("debug", false, "enable per-command debug logging (also DEBUG_MODE=1)")
 	flag.Parse()
 	setupLogging(*debug || debugMode())
@@ -75,19 +77,29 @@ func main() {
 	if cfg.Listen != "" && !explicit["listen"] {
 		*listen = cfg.Listen
 	}
+	mode := *encryptionMode
+	if mode == "" {
+		mode = cfg.Encryption
+	}
+	if mode == "" {
+		mode = encryptionAuto
+	}
+	if !validEncryption(mode) {
+		log.Fatalf("encryption must be auto, required, or off, not %q", mode)
+	}
 	shares, err := openShares(cfg.Shares, account.HomeDir, base)
 	if err != nil {
 		log.Fatal(err)
 	}
 	defer closeShares(shares)
-	s := service{shares: shares, username: account.Username, password: password}
+	s := service{shares: shares, username: account.Username, password: password, encryption: mode}
 	rand.Read(s.guid[:])
 	ln, err := net.Listen("tcp", *listen)
 	if err != nil {
 		log.Fatal(err)
 	}
 	for _, sh := range shares {
-		slog.Info("sharing", "path", sh.root.Name(), "share", sh.name, "listen", ln.Addr().String(), "user", s.username)
+		slog.Info("sharing", "path", sh.root.Name(), "share", sh.name, "listen", ln.Addr().String(), "user", s.username, "encryption", s.encryption)
 	}
 	slots := make(chan struct{}, 32)
 	for {

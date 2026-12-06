@@ -38,6 +38,10 @@ type session struct {
 	remote         string
 	negotiatedHash [64]byte
 	signingContext bool
+	capabilities   uint32         // server capabilities sent for SMB 3.0.x
+	cipherID       uint16         // SMB 3.1.1 cipher, 0 if none
+	crypto         *sessionCrypto // set when the session encrypts
+	encryptData    bool           // Session.EncryptData
 	id             uint64
 	trees          map[uint32]int
 	nextTree       uint32
@@ -95,6 +99,31 @@ func (s *session) process(frame []byte) ([]byte, error) {
 		h.Credit = 1
 		return s.negotiateResponse(wire.DialectWildcard, h.Append(nil)), nil
 	}
+	// Requests arrive in a TRANSFORM_HEADER once the session has keys
+	// (smb3_decrypt_req). The whole compound is answered in one transform
+	// with the keys in effect now, even if it ends with LOGOFF.
+	crypto, sessionID := s.crypto, s.id
+	encrypted := isTransform(frame)
+	if encrypted {
+		id, err := transformSession(frame)
+		if err != nil {
+			return nil, err
+		}
+		if crypto == nil || id != sessionID {
+			return nil, errors.New("encrypted request without session keys")
+		}
+		if frame, err = crypto.dec.open(frame); err != nil {
+			return nil, err
+		}
+	}
+	out, err := s.processMessages(frame, encrypted)
+	if err != nil || !encrypted {
+		return out, err
+	}
+	return crypto.enc.seal(out, sessionID)
+}
+
+func (s *session) processMessages(frame []byte, encrypted bool) ([]byte, error) {
 	var out []byte
 	var previous wire.Header
 	var lastID [16]byte
@@ -114,7 +143,8 @@ func (s *session) process(frame []byte) ([]byte, error) {
 			}
 			msg = frame[:next]
 		}
-		if s.signer != nil {
+		// Encrypted messages are authenticated by the cipher and unsigned.
+		if s.signer != nil && !encrypted {
 			valid, err := s.signer.Verify(msg)
 			if h.Flags&wire.FlagSigned == 0 || !valid || err != nil {
 				return nil, errors.New("invalid SMB signature")
@@ -132,14 +162,19 @@ func (s *session) process(frame []byte) ([]byte, error) {
 		} else {
 			lastID = [16]byte{}
 		}
-		slog.Debug("SMB request", "remote", s.remote, "command", h.Command, "message_id", h.MessageId, "session_id", h.SessionId, "tree_id", h.TreeId, "dialect", s.dialect)
+		slog.Debug("SMB request", "remote", s.remote, "command", h.Command, "message_id", h.MessageId, "session_id", h.SessionId, "tree_id", h.TreeId, "dialect", s.dialect, "encrypted", encrypted)
 		var reply []byte
 		var err error
+		switch {
 		// Only error severity stops a related chain; warnings such as
 		// STATUS_BUFFER_OVERFLOW still return data.
-		if related && previous.Status>>30 == 3 {
+		case related && previous.Status>>30 == 3:
 			err = nt(previous.Status)
-		} else {
+		case s.encryptData && !encrypted && h.Command != wire.CmdNegotiate && h.Command != wire.CmdSessionSetup:
+			// MS-SMB2 3.3.5.2.9: an encrypted session refuses plain requests.
+			slog.Warn("unencrypted request refused", "remote", s.remote, "command", h.Command)
+			err = nt(wire.StatusAccessDenied)
+		default:
 			reply, err = s.dispatch(&h, msg, &lastID)
 		}
 		h.Status = status(err)
@@ -155,7 +190,7 @@ func (s *session) process(frame []byte) ([]byte, error) {
 			reply = append(reply, make([]byte, (-len(reply))&7)...)
 			h.NextCommand = uint32(len(reply))
 		}
-		if s.signer != nil {
+		if s.signer != nil && !encrypted {
 			h.Flags |= wire.FlagSigned
 		}
 		h.EncodeAt(reply)
@@ -169,7 +204,7 @@ func (s *session) process(frame []byte) ([]byte, error) {
 				s.hashMessage(reply)
 			}
 		}
-		if s.signer != nil {
+		if s.signer != nil && !encrypted {
 			if err := s.signer.Sign(reply); err != nil {
 				return nil, err
 			}
@@ -177,6 +212,8 @@ func (s *session) process(frame []byte) ([]byte, error) {
 		out = append(out, reply...)
 		if h.Command == wire.CmdLogoff && err == nil {
 			s.signer = nil
+			s.crypto = nil
+			s.encryptData = false
 			s.id = 0
 			s.preauth = s.negotiatedHash
 			s.auth = ntlmssp.NewServer(s.service, serverName)()
@@ -193,6 +230,9 @@ func (s *session) negotiateResponse(dialect uint16, dst []byte) []byte {
 	// GSS InitialContextToken for SPNEGO, offering the NTLMSSP OID.
 	const mechanisms = "\x60\x1c\x06\x06\x2b\x06\x01\x05\x05\x02\xa0\x12\x30\x10\xa0\x0e\x30\x0c\x06\x0a\x2b\x06\x01\x04\x01\x82\x37\x02\x02\x0a"
 	r := wire.NegotiateResponse{ServerGuid: s.guid, SecurityMode: securityMode, DialectRevision: dialect, MaxReadSize: maxIO, MaxWriteSize: maxIO, MaxTransactSize: maxIO, SystemTime: wire.TimeToFiletime(time.Now()), SecurityBuffer: []byte(mechanisms)}
+	if dialect == wire.DialectSMB30 || dialect == wire.DialectSMB302 {
+		r.Capabilities = s.capabilities
+	}
 	if dialect == wire.DialectSMB311 {
 		params := make([]byte, 38)
 		le.PutUint16(params, 1)
@@ -202,6 +242,10 @@ func (s *session) negotiateResponse(dialect uint16, dst []byte) []byte {
 		r.Contexts = []wire.NegotiateContext{{Type: wire.CtxPreauthIntegrity, Data: params}}
 		if s.signingContext {
 			r.Contexts = append(r.Contexts, wire.NegotiateContext{Type: wire.CtxSigning, Data: []byte{1, 0, 1, 0}})
+		}
+		// build_encrypt_ctxt: answer with the one chosen cipher, if any.
+		if s.cipherID != 0 {
+			r.Contexts = append(r.Contexts, wire.NegotiateContext{Type: wire.CtxEncryption, Data: le.AppendUint16([]byte{1, 0}, s.cipherID)})
 		}
 	}
 	return r.Append(dst)
@@ -256,6 +300,10 @@ func (s *session) dispatch(h *wire.Header, msg []byte, lastID *[16]byte) ([]byte
 						return nil, nt(wire.StatusNotSupported)
 					}
 					s.signingContext = true
+				case wire.CtxEncryption:
+					if s.encryption != encryptionOff {
+						s.cipherID = chooseCipher(ctx.Data)
+					}
 				}
 			}
 			if !hasSHA512 {
@@ -264,6 +312,10 @@ func (s *session) dispatch(h *wire.Header, msg []byte, lastID *[16]byte) ([]byte
 		}
 		if best != wire.DialectWildcard {
 			s.dialect = best
+		}
+		// SMB 3.0.x negotiates encryption with SMB2_GLOBAL_CAP_ENCRYPTION.
+		if (best == wire.DialectSMB30 || best == wire.DialectSMB302) && req.Capabilities&wire.CapEncryption != 0 && s.encryption != encryptionOff {
+			s.capabilities = wire.CapEncryption
 		}
 		return s.negotiateResponse(best, header()), nil
 	case wire.CmdSessionSetup:
@@ -296,12 +348,29 @@ func (s *session) dispatch(h *wire.Header, msg []byte, lastID *[16]byte) ([]byte
 		} else if raw {
 			token = nil
 		}
-		reply := (&wire.SessionSetupResponse{SecurityBuffer: token}).Append(header())
 		if res.Identity == nil {
 			slog.Debug("authentication challenge", "remote", s.remote)
-			return reply, nt(wire.StatusMoreProcessingRequired)
+			return (&wire.SessionSetupResponse{SecurityBuffer: token}).Append(header()), nt(wire.StatusMoreProcessingRequired)
 		}
-		slog.Info("authentication succeeded", "remote", s.remote, "domain", res.Identity.Domain, "user", res.Identity.Username)
+		var flags uint16
+		var crypto *sessionCrypto
+		if s.capabilities&wire.CapEncryption != 0 || s.cipherID != 0 {
+			// The keys use the same transcript as the signing key.
+			crypto, err = newSessionCrypto(s.dialect, s.cipherID, res.SessionKey, s.preauth[:])
+			if err != nil {
+				return nil, err
+			}
+			flags = wire.SessionFlagEncryptData
+		} else if s.encryption == encryptionRequired {
+			slog.Warn("authentication refused: client does not support encryption", "remote", s.remote, "user", res.Identity.Username)
+			return nil, nt(wire.StatusAccessDenied)
+		}
+		reply := (&wire.SessionSetupResponse{SessionFlags: flags, SecurityBuffer: token}).Append(header())
+		cipher := "none"
+		if crypto != nil {
+			cipher = cipherName(crypto.id)
+		}
+		slog.Info("authentication succeeded", "remote", s.remote, "domain", res.Identity.Domain, "user", res.Identity.Username, "encryption", cipher)
 		key := signing.DeriveSigningKey(res.SessionKey)
 		if s.dialect == wire.DialectSMB311 {
 			// SP800-108 counter mode; ksmbd_gen_smb311_signingkey uses
@@ -313,6 +382,7 @@ func (s *session) dispatch(h *wire.Header, msg []byte, lastID *[16]byte) ([]byte
 			key = mac.Sum(nil)[:16]
 		}
 		s.signer, err = signing.NewSigner(key, signing.AlgoAESCMAC)
+		s.crypto, s.encryptData = crypto, crypto != nil
 		return reply, err
 	}
 	if s.signer == nil || h.SessionId != s.id {
@@ -375,6 +445,9 @@ func (s *session) dispatch(h *wire.Header, msg []byte, lastID *[16]byte) ([]byte
 			return nil, nt(wire.StatusNotSupported)
 		}
 		info := make([]byte, 24)
+		if s.dialect != wire.DialectSMB311 {
+			le.PutUint32(info, s.capabilities)
+		}
 		copy(info[4:], s.guid[:])
 		le.PutUint16(info[20:], securityMode)
 		le.PutUint16(info[22:], s.dialect)

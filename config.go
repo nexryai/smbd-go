@@ -14,8 +14,9 @@ import (
 )
 
 type config struct {
-	Listen string            `yaml:"listen"`
-	Shares map[string]string `yaml:"shares"`
+	Listen     string            `yaml:"listen"`
+	Encryption string            `yaml:"encryption"`
+	Shares     map[string]string `yaml:"shares"`
 }
 
 func readConfig(path string) (config, error) {
