@@ -15,12 +15,15 @@ Save this as `~/.config/smbd.yaml`:
 
 ```yaml
 listen: "127.0.0.1:1445"
+encryption: auto
 shares:
   files: "~/share"
   archive: "~/archive"
 ```
 
 The `~/` prefix expands to the service user's home. Other relative paths are resolved from the configuration file's directory. Use `-config` for a different file, `-listen` to override the address, or `-dir "$HOME/share" -share files` for a single share.
+
+`encryption` controls SMB 3 encryption; `-encryption` overrides it. With `auto`, the default, every client that supports encryption must use it after signing in, and other clients only sign. `required` also refuses clients that cannot encrypt, and `off` disables encryption. SMB 3.0 and 3.0.2 use AES-128-CCM; SMB 3.1.1 uses the client's preferred cipher among AES-128-GCM, AES-128-CCM, and AES-256-GCM. The keys derive from the NTLMv2 session key, so choose a strong SMB password.
 
 ```bash
 read -rsp 'SMB password: ' SMBD_PASSWORD; echo

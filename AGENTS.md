@@ -10,7 +10,7 @@
 
 ## 実装と依存関係
 
-交渉、セッション・ツリー・ハンドル管理、複合要求、共有一覧取得、ファイル操作はこのリポジトリで実装する。パケットのエンコード・デコード、NTLMv2、AES-CMAC、TCP フレーミングには MIT ライセンスの [`go-smb-server`](https://github.com/sonroyaalmerol/go-smb-server/tree/v0.2.0) の低レベルパッケージを使用する。OS 固有の操作には `golang.org/x/sys/unix`、設定の読み込みには `go.yaml.in/yaml/v3` を使用する。
+交渉、セッション・ツリー・ハンドル管理、複合要求、共有一覧取得、ファイル操作はこのリポジトリで実装する。パケットのエンコード・デコード、NTLMv2、AES-CMAC、AES-128-CCM と SMB 3.0 の暗号鍵導出、TCP フレーミングには MIT ライセンスの [`go-smb-server`](https://github.com/sonroyaalmerol/go-smb-server/tree/v0.2.0) の低レベルパッケージを使用する。AES-GCM と SMB 3.1.1 の鍵導出は Go 標準ライブラリで実装する (ライブラリの CCM は 128 ビット鍵のみのため AES-256-CCM は扱わない)。OS 固有の操作には `golang.org/x/sys/unix`、設定の読み込みには `go.yaml.in/yaml/v3` を使用する。
 
 ## Linux ksmbd の参照箇所
 
@@ -27,6 +27,9 @@
 | `smb2pdu.c`: `smb2_open` | `FILE_CREATE` で既存の名前を開くと、種類の比較より先に `STATUS_OBJECT_NAME_COLLISION` を返す。 |
 | `smb2pdu.c`: `set_file_disposition_info` | 空でないディレクトリへの削除予約を `STATUS_DIRECTORY_NOT_EMPTY` で拒否する（CLOSE 時のエラーはクライアントに無視される）。 |
 | `smb2pdu.c`: `buffer_check_err`, `get_file_all_info` | 出力バッファが固定部分より小さければ `STATUS_INFO_LENGTH_MISMATCH`、末尾の名前だけ入らなければ切り詰めて `STATUS_BUFFER_OVERFLOW` を返す。 |
+| `smb2pdu.c`: `decode_encrypt_ctxt`, `build_encrypt_ctxt`、`smb2ops.c` の `SMB2_GLOBAL_CAP_ENCRYPTION` | SMB 3.1.1 ではクライアントの提示順で最初に対応する暗号 (AES-128-GCM / AES-128-CCM / AES-256-GCM) を選び、SMB 3.0.x では能力ビットで暗号化を交渉する。検証用 IOCTL の Capabilities も同じ値にする。 |
+| `auth.c`: `ksmbd_gen_smb30_encryptionkey`, `ksmbd_gen_smb311_encryptionkey`, `generate_key` | 署名鍵と同じ事前認証ハッシュから暗号鍵を導出する。AES-256 では L=256 で 32 バイトの鍵にする。 |
+| `smb2pdu.c`: `smb2_sess_setup`, `smb3_decrypt_req`, `smb3_encrypt_resp`, `fill_transform_hdr`、`server.c`: `__handle_ksmbd_work` | セッションに `SMB2_SESSION_FLAG_ENCRYPT_DATA` を付け、TRANSFORM_HEADER の要求を復号し、複合応答全体を乱数ノンスで暗号化する。暗号化した要求と応答は署名しない。 |
 | `smb2pdu.c`: `smb2_get_info_file`、`smb_common.c`: `smb_map_generic_desired_access` | Windows が問い合わせる EA・アクセス・位置・モード・アラインメント・ストリーム・圧縮の各情報クラスに応答する。 |
 
 ## パッケージとドキュメント
@@ -52,6 +55,6 @@
 | Linux (Intel Mac 上の Lima VM、静的ポート転送) | macOS の smbfs |
 | Linux (WSL 2) | Windows のリダイレクタ (`net use`) |
 
-テストはサイズ境界、シークと部分読み出し、編集と切り詰め、アトミックな置き換え、同一共有内の移動、異常系と権限、共有外へのシンボリックリンク、大量のエントリ、並行アクセス、タイムスタンプ、複数共有、巨大ファイル (`SMBD_E2E_LARGE_MIB`)、4 GiB を超えるスパースファイルを扱い、最後に再マウントして残したファイルを検証する。失敗したケースは、その間のサーバーのデバッグログとともに GitHub Actions のアノテーションに出て、結果と所要時間はジョブのサマリーに出る。各ケースは `SMBD_E2E_CASE_MINUTES` を超えると失敗とし、共有を強制アンマウントする。
+テストはサイズ境界、シークと部分読み出し、編集と切り詰め、アトミックな置き換え、同一共有内の移動、異常系と権限、共有外へのシンボリックリンク、大量のエントリ、並行アクセス、タイムスタンプ、複数共有、巨大ファイル (`SMBD_E2E_LARGE_MIB`)、4 GiB を超えるスパースファイルを扱い、最後に再マウントして残したファイルを検証する。サーバーは常にデバッグログ付きで動かし、最後の Encryption ケースで、`SMBD_E2E_ENCRYPTION` (required・auto・off) に応じて認証後のすべての要求が暗号化されている (off なら暗号化されていない) ことを確かめる。Linux CIFS は required と off、macOS ネイティブと Windows は auto、Lima は required で実行する。失敗したケースは、その間のサーバーのデバッグログとともに GitHub Actions のアノテーションに出て、結果と所要時間はジョブのサマリーに出る。各ケースは `SMBD_E2E_CASE_MINUTES` を超えると失敗とし、共有を強制アンマウントする。
 
 macOS の smbfs は `ftruncate` による拡張を 0 の書き込みで埋めるため、ネスト仮想化の Lima ジョブだけは `SMBD_E2E_SPARSE_EXTEND=server` で 4 GiB 超への拡張を共有元側で行い、クライアントは境界をまたぐ読み書きだけを行う。macOS の `smbutil view` は URL のポートを無視して 445 番で RPC を開くため、macOS クライアントのジョブでは pf で `127.0.0.1:445` を一般ユーザーのリスナーへ転送する。

@@ -34,6 +34,7 @@ Save the following as `~/.config/smbd.yaml` and run `./smbd-go` without `-dir`:
 
 ```yaml
 listen: "127.0.0.1:1445"
+encryption: auto
 shares:
   files: "~/share"
   archive: "/srv/archive"
@@ -47,9 +48,21 @@ Authenticated clients can list shares through `IPC$` via the `srvsvc` named pipe
 smbclient -L 127.0.0.1 -p 1445 -U "$(id -un)"
 ```
 
+## Encryption
+
+SMB 3 encryption is on by default. The `encryption` setting in the configuration file, or the `-encryption` flag, selects the policy:
+
+| Value | Behavior |
+|---|---|
+| `auto` (default) | Every session whose client supports encryption must encrypt all traffic after authentication. Clients without encryption support fall back to signing. |
+| `required` | Same, and clients that cannot encrypt are refused at session setup. |
+| `off` | Traffic is signed but not encrypted. |
+
+SMB 3.0 and 3.0.2 use AES-128-CCM. SMB 3.1.1 uses the client's preferred cipher among AES-128-GCM, AES-128-CCM, and AES-256-GCM. The keys derive from the NTLMv2 session key, so the protection depends on a strong SMB password. The `authentication succeeded` log line shows the cipher of each session.
+
 ## Supported features
 
-- SMB 3.0, 3.0.2, and 3.1.1 with NTLMv2 and mandatory AES-CMAC signing. SMB 3.1.1 uses SHA-512 preauthentication integrity. Signing does not encrypt file contents.
+- SMB 3.0, 3.0.2, and 3.1.1 with NTLMv2, mandatory AES-CMAC signing, and SMB 3 encryption (AES-128-CCM, AES-128-GCM, AES-256-GCM). SMB 3.1.1 uses SHA-512 preauthentication integrity.
 - File and directory creation, listing, reads, writes, renames, and deletion. Filesystem operations are scoped with `os.Root` and use the service user's OS permissions.
 - Share enumeration (`NetrShareEnum`, levels 0 and 1).
 
@@ -66,4 +79,4 @@ CI runs the same tests with the Linux, macOS, and Windows clients, including Lin
 
 ## Limitations
 
-- Kerberos, SMB encryption, distributed locks and leases, Windows ACLs, and alternate data streams are outside the current scope.
+- Kerberos, AES-256-CCM, distributed locks and leases, Windows ACLs, and alternate data streams are outside the current scope.
