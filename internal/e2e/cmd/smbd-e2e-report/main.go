@@ -50,6 +50,10 @@ func main() {
 		switch e.Action {
 		case "output":
 			fmt.Print(e.Output)
+			// Tests mark lines for the run summary with "NOTICE: ".
+			if _, msg, ok := strings.Cut(e.Output, "NOTICE: "); ok {
+				fmt.Printf("::notice title=%s::%s\n", strings.ReplaceAll(e.Test, ":", "%3A"), strings.TrimSpace(msg))
+			}
 			b := output[key]
 			if b == nil {
 				b = &strings.Builder{}

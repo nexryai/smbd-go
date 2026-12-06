@@ -60,7 +60,7 @@ func TestSMB(t *testing.T) {
 // (mounts, share listing, remounts) matches the configured policy.
 func testEncryption(t *testing.T, h *harness) {
 	w := h.log.stats()
-	t.Logf("sessions by cipher %v, %d encrypted and %d plain requests after authentication", w.sessions, w.encrypted, w.plain)
+	t.Logf("NOTICE: encryption %s: sessions by cipher %v, %d encrypted and %d plain requests after authentication", h.encryption, w.sessions, w.encrypted, w.plain)
 	total := 0
 	for _, n := range w.sessions {
 		total += n
