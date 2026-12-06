@@ -245,6 +245,21 @@ func (l *serverLog) since(mark, n int) string {
 	return strings.Join(out, "\n")
 }
 
+// notable returns at most the last n non-debug lines logged after mark,
+// such as connections, authentication, and warnings.
+func (l *serverLog) notable(mark, n int) string {
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	var out []string
+	for i := len(l.lines) - 1; i >= max(mark-l.dropped, 0) && len(out) < n; i-- {
+		if !strings.Contains(l.lines[i], "level=DEBUG") {
+			out = append(out, compactLog(l.lines[i]))
+		}
+	}
+	slices.Reverse(out)
+	return strings.Join(out, "\n")
+}
+
 func compactLog(line string) string {
 	if strings.Contains(line, `msg="SMB request"`) {
 		return ""

@@ -31,7 +31,8 @@ func (h *harness) begin(t *testing.T) *tc {
 	mark := h.log.mark()
 	t.Cleanup(func() {
 		if t.Failed() {
-			t.Logf("server log during %s:\n%s", t.Name(), h.log.since(mark, 45))
+			t.Logf("server events during %s:\n%s", t.Name(), h.log.notable(mark, 15))
+			t.Logf("server log during %s:\n%s", t.Name(), h.log.since(mark, 30))
 		}
 	})
 	if err := os.Mkdir(c.local(""), 0700); err != nil {
