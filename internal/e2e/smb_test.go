@@ -52,6 +52,42 @@ func TestSMB(t *testing.T) {
 		defer h.watchdog(t)()
 		testRemount(t, h)
 	})
+	t.Run("Encryption", func(t *testing.T) { testEncryption(t, h) })
+}
+
+// testEncryption checks, from the server's per-request log, that every
+// session and every request after authentication of all the earlier cases
+// (mounts, share listing, remounts) matches the configured policy.
+func testEncryption(t *testing.T, h *harness) {
+	w := h.log.stats()
+	t.Logf("sessions by cipher %v, %d encrypted and %d plain requests after authentication", w.sessions, w.encrypted, w.plain)
+	total := 0
+	for _, n := range w.sessions {
+		total += n
+	}
+	if total == 0 {
+		t.Fatal("the server logged no authenticated sessions")
+	}
+	if w.refused > 0 {
+		t.Errorf("the server refused %d unencrypted requests from the client", w.refused)
+	}
+	switch h.encryption {
+	case "off":
+		if w.sessions["none"] != total || w.encrypted != 0 {
+			t.Fatalf("encryption off, but sessions %v and %d encrypted requests", w.sessions, w.encrypted)
+		}
+	default:
+		if n := w.sessions["none"]; n > 0 {
+			t.Fatalf("%d of %d sessions were not encrypted: %v", n, total, w.sessions)
+		}
+		if w.plain > 0 {
+			t.Fatalf("%d requests after authentication were not encrypted, e.g.\n%s", w.plain, w.plainSample)
+		}
+		// A file-sized transfer must have happened inside transforms.
+		if w.encrypted < 1000 {
+			t.Fatalf("only %d encrypted requests", w.encrypted)
+		}
+	}
 }
 
 // watchdog fails a case that runs longer than SMBD_E2E_CASE_MINUTES

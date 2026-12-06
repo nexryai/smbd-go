@@ -9,6 +9,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"maps"
 	"net"
 	"os"
 	"os/exec"
@@ -38,7 +39,9 @@ import (
 //	                           redirects SMBD_E2E_PORT to it
 //	SMBD_E2E_LARGE_MIB         size of the large-file test (default 256)
 //	SMBD_E2E_LOG=PATH          also write the complete server log here
-//	SMBD_E2E_DEBUG=1           run the server with -debug
+//	SMBD_E2E_ENCRYPTION        server encryption setting: required (default),
+//	                           auto, or off; the Encryption case checks that
+//	                           every request on the wire matches it
 type harness struct {
 	host, user, password string
 	port                 int
@@ -47,6 +50,7 @@ type harness struct {
 	mounts               map[string]*mount
 	ledger               []kept
 	log                  *serverLog
+	encryption           string
 }
 
 type kept struct {
@@ -60,7 +64,10 @@ func newHarness(t *testing.T) *harness {
 	if os.Getenv("SMBD_E2E") == "" {
 		t.Skip("set SMBD_E2E=1 to run the native-client end-to-end tests")
 	}
-	h := &harness{password: randomHex(16), large: 256, mounts: make(map[string]*mount), log: &serverLog{}}
+	h := &harness{password: randomHex(16), large: 256, mounts: make(map[string]*mount), log: &serverLog{}, encryption: "required"}
+	if v := os.Getenv("SMBD_E2E_ENCRYPTION"); v != "" {
+		h.encryption = v
+	}
 	addSecret(h.password)
 	if v := os.Getenv("SMBD_E2E_LARGE_MIB"); v != "" {
 		n, err := strconv.ParseInt(v, 10, 64)
@@ -123,12 +130,12 @@ func newHarness(t *testing.T) *harness {
 			t.Fatal(err)
 		}
 	}
-	if err := h.backing.WriteBytes("smbd.yaml", []byte("shares:\n  files: files\n  archive: archive\n")); err != nil {
+	cfg := "encryption: " + h.encryption + "\nshares:\n  files: files\n  archive: archive\n"
+	if err := h.backing.WriteBytes("smbd.yaml", []byte(cfg)); err != nil {
 		t.Fatal(err)
 	}
-	if os.Getenv("SMBD_E2E_DEBUG") != "" {
-		argv = append(argv, "-debug")
-	}
+	// Per-request debug logs show whether each request was encrypted.
+	argv = append(argv, "-debug")
 	h.startServer(t, argv, env)
 	h.mountAll(t)
 	return h
@@ -164,6 +171,56 @@ type serverLog struct {
 	lines   []string
 	dropped int
 	file    *os.File
+	wire    wireStats
+}
+
+// wireStats counts what the server logged about every request and session,
+// independent of the bounded line buffer.
+type wireStats struct {
+	sessions    map[string]int // authenticated sessions by cipher
+	encrypted   int            // requests that arrived in a transform
+	plain       int            // other requests after authentication
+	plainSample string
+	refused     int // "unencrypted request refused" warnings
+}
+
+func (l *serverLog) count(line string) {
+	field := func(key string) string {
+		i := strings.Index(line, " "+key+"=")
+		if i < 0 {
+			return ""
+		}
+		v, _, _ := strings.Cut(line[i+len(key)+2:], " ")
+		return v
+	}
+	switch {
+	case strings.Contains(line, `msg="authentication succeeded"`):
+		if l.wire.sessions == nil {
+			l.wire.sessions = map[string]int{}
+		}
+		l.wire.sessions[field("encryption")]++
+	case strings.Contains(line, `msg="SMB request"`):
+		switch {
+		case field("encrypted") == "true":
+			l.wire.encrypted++
+		// NEGOTIATE (0) and SESSION_SETUP (1) are never encrypted.
+		case field("command") != "0" && field("command") != "1":
+			l.wire.plain++
+			if l.wire.plainSample == "" {
+				l.wire.plainSample = line
+			}
+		}
+	case strings.Contains(line, `msg="unencrypted request refused"`):
+		l.wire.refused++
+	}
+}
+
+func (l *serverLog) stats() wireStats {
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	w := l.wire
+	w.sessions = maps.Clone(w.sessions)
+	return w
 }
 
 // mark returns a position for since.
@@ -213,6 +270,7 @@ func (l *serverLog) consume(r io.Reader) {
 			fmt.Fprintln(l.file, s.Text())
 		}
 		l.lines = append(l.lines, s.Text())
+		l.count(s.Text())
 		if len(l.lines) > 300000 {
 			n := len(l.lines) - 200000
 			l.lines = append(l.lines[:0], l.lines[n:]...)

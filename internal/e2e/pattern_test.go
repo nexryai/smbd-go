@@ -8,6 +8,7 @@ import (
 	"os"
 	"path/filepath"
 	"runtime"
+	"strings"
 	"testing"
 )
 
@@ -106,5 +107,21 @@ func TestBackingOracleOverStdio(t *testing.T) {
 	}
 	if st, _ := cmd.Stat("files/a"); st.Exists {
 		t.Fatal("RemoveAll left the directory")
+	}
+}
+
+func TestServerLogWireStats(t *testing.T) {
+	var l serverLog
+	l.consume(strings.NewReader(strings.Join([]string{
+		`time=t level=INFO msg="authentication succeeded" remote=a:1 domain="" user=u encryption=AES-128-GCM`,
+		`time=t level=DEBUG msg="SMB request" remote=a:1 command=1 message_id=2 session_id=0 tree_id=0 dialect=785 encrypted=false`,
+		`time=t level=DEBUG msg="SMB request" remote=a:1 command=3 message_id=3 session_id=9 tree_id=0 dialect=785 encrypted=true`,
+		`time=t level=DEBUG msg="SMB request" remote=a:1 command=8 message_id=4 session_id=9 tree_id=1 dialect=785 encrypted=false`,
+		`time=t level=WARN msg="unencrypted request refused" remote=a:1 command=8`,
+		`time=t level=INFO msg="authentication succeeded" remote=b:1 domain=D user=u encryption=none`,
+	}, "\n")))
+	w := l.stats()
+	if w.sessions["AES-128-GCM"] != 1 || w.sessions["none"] != 1 || w.encrypted != 1 || w.plain != 1 || w.refused != 1 || !strings.Contains(w.plainSample, "message_id=4") {
+		t.Fatalf("stats %+v", w)
 	}
 }

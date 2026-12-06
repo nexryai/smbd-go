@@ -11,8 +11,6 @@ env:
   SMBD_E2E_LARGE_MIB: '1024'
   # A case running longer than this fails and force-unmounts the shares.
   SMBD_E2E_CASE_MINUTES: '10'
-  # Per-command server logs; failing cases print the part they produced.
-  SMBD_E2E_DEBUG: '1'
 
 jobs:
   # The server and the client run on the same host.
@@ -22,8 +20,14 @@ jobs:
       fail-fast: false
       matrix:
         include:
+          # SMBD_E2E_ENCRYPTION is the server's encryption setting; the
+          # Encryption case checks every logged request against it.
           - name: Linux server, Linux CIFS client
             os: ubuntu-24.04
+            encryption: required
+          - name: Linux server, Linux CIFS client (signing only)
+            os: ubuntu-24.04
+            encryption: 'off'
           # smbutil's share enumeration ignores the URL port, so the macOS
           # client needs 445. The runner user cannot bind it on loopback;
           # pf redirects it to the unprivileged listener.
@@ -31,6 +35,7 @@ jobs:
             os: macos-15
             port: '445'
             listen-port: '1445'
+            encryption: auto
     runs-on: ${{ matrix.os }}
     timeout-minutes: 45
     steps:
@@ -58,11 +63,12 @@ jobs:
           SMBD_E2E_SERVER: ${{ runner.temp }}/smbd-go
           SMBD_E2E_PORT: ${{ matrix.port }}
           SMBD_E2E_LISTEN_PORT: ${{ matrix.listen-port }}
+          SMBD_E2E_ENCRYPTION: ${{ matrix.encryption }}
           SMBD_E2E_LOG: ${{ runner.temp }}/server.log
       - if: failure()
         uses: actions/upload-artifact@v7
         with:
-          name: server-log-${{ matrix.os }}
+          name: server-log-${{ matrix.os }}-${{ matrix.encryption }}
           path: ${{ runner.temp }}/server.log
           if-no-files-found: ignore
 
@@ -115,6 +121,7 @@ jobs:
           # other jobs, including the native macOS one, extend it through
           # the client.
           SMBD_E2E_SPARSE_EXTEND: server
+          SMBD_E2E_ENCRYPTION: required
           SMBD_E2E_CASE_MINUTES: '20'
           SMBD_E2E_PORT: '445'
           SMBD_E2E_HOST: 127.0.0.1
@@ -180,6 +187,7 @@ jobs:
           SMBD_E2E: '1'
           SMBD_E2E_PORT: '445'
           SMBD_E2E_USER: smbtest
+          SMBD_E2E_ENCRYPTION: auto
           SMBD_E2E_SERVER_CMD: '["wsl","-u","smbtest","--exec","/usr/bin/env","SMBD_PASSWORD={password}","/home/smbtest/smbd-go","-config","/home/smbtest/e2e/smbd.yaml","-listen","{host}:{port}"]'
           SMBD_E2E_BACKING_CMD: '["wsl","-u","smbtest","--exec","/home/smbtest/smbd-e2e-backing","/home/smbtest/e2e"]'
           SMBD_E2E_LOG: ${{ runner.temp }}\server.log
