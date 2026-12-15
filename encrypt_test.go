@@ -7,7 +7,6 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/sonroyaalmerol/go-smb-server/smb/signing"
 	"github.com/sonroyaalmerol/go-smb-server/smb/wire"
 )
 
@@ -188,11 +187,11 @@ func TestEncryptionRoundTripAndKeys(t *testing.T) {
 
 // encryptedSession returns an authenticated session that requires
 // encryption, plus a client-side sealer and opener for it.
-func encryptedSession(t *testing.T, id uint16) (*session, transformCipher, transformCipher, *signing.Signer) {
+func encryptedSession(t *testing.T, id uint16) (*session, transformCipher, transformCipher, *cmacSigner) {
 	t.Helper()
 	key := make([]byte, 16)
 	rand.Read(key)
-	signer, err := signing.NewSigner(key, signing.AlgoAESCMAC)
+	signer, err := newCMACSigner(key)
 	if err != nil {
 		t.Fatal(err)
 	}

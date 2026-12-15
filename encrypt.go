@@ -136,8 +136,10 @@ func newSessionCrypto(dialect, id uint16, sessionKey []byte, preauth []byte) (*s
 func newTransformCipher(id uint16, key []byte) (transformCipher, error) {
 	switch id {
 	case cipherAES128CCM:
-		c, err := encryption.NewAESCCM(key)
-		return ccmCipher{c}, err
+		if len(key) != 16 {
+			return nil, fmt.Errorf("AES-128-CCM needs a 16-byte key, got %d", len(key))
+		}
+		return newCCM(key)
 	case cipherAES128GCM, cipherAES256GCM:
 		block, err := aes.NewCipher(key)
 		if err != nil {
@@ -149,13 +151,6 @@ func newTransformCipher(id uint16, key []byte) (transformCipher, error) {
 		return nil, fmt.Errorf("unsupported cipher %#x", id)
 	}
 }
-
-// ccmCipher uses go-smb-server's AES-128-CCM transform with an 11-byte
-// random nonce.
-type ccmCipher struct{ c *encryption.AESCCM }
-
-func (c ccmCipher) seal(msg []byte, session uint64) ([]byte, error) { return c.c.Seal(msg, session) }
-func (c ccmCipher) open(frame []byte) ([]byte, error)               { return c.c.Open(frame) }
 
 // gcmCipher implements the AES-GCM transform: a 12-byte nonce at the start
 // of the Nonce field, the 32 bytes from Nonce to SessionId as additional

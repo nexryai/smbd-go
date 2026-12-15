@@ -32,7 +32,7 @@ const securityMode = wire.SigningEnabled | wire.SigningRequired
 type session struct {
 	*service
 	auth           auth.Authenticator
-	signer         *signing.Signer
+	signer         *cmacSigner
 	dialect        uint16
 	preauth        [64]byte
 	remote         string
@@ -381,7 +381,7 @@ func (s *session) dispatch(h *wire.Header, msg []byte, lastID *[16]byte) ([]byte
 			mac.Write([]byte("\x00\x00\x00\x80"))
 			key = mac.Sum(nil)[:16]
 		}
-		s.signer, err = signing.NewSigner(key, signing.AlgoAESCMAC)
+		s.signer, err = newCMACSigner(key)
 		s.crypto, s.encryptData = crypto, crypto != nil
 		return reply, err
 	}
