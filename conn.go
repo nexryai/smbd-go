@@ -29,6 +29,7 @@ func getBuffer(n int) *ioBuffer {
 	class := max(16, bits.Len(uint(n-512-1)))
 	p := &bulkPools[class-16]
 	if buf, ok := p.Get().(*ioBuffer); ok {
+		buf.data = buf.data[:cap(buf.data)]
 		return buf
 	}
 	return &ioBuffer{data: make([]byte, (1<<class)+512+16), pool: p}
@@ -93,6 +94,7 @@ func pipeline(c net.Conn, handle func([]byte) (reply, error)) error {
 	wg.Go(func() {
 		var buffers [2 * (writeQueue + 1)][]byte
 		var headers [writeQueue + 1][4]byte
+		var pending [writeQueue + 1]*ioBuffer
 		for r := range replies {
 			batch := net.Buffers(buffers[:0])
 			for i := 0; ; i++ {
@@ -107,6 +109,7 @@ func pipeline(c net.Conn, handle func([]byte) (reply, error)) error {
 				}
 				headers[i] = [4]byte{0, byte(len(msg) >> 16), byte(len(msg) >> 8), byte(len(msg))}
 				batch = append(batch, headers[i][:], msg)
+				pending[i] = r.bulk
 				// Only this goroutine drains replies. Flush large frames immediately.
 				if i == writeQueue || len(msg) >= 64<<10 || len(replies) == 0 {
 					break
@@ -114,9 +117,14 @@ func pipeline(c net.Conn, handle func([]byte) (reply, error)) error {
 				r = <-replies
 			}
 			c.SetWriteDeadline(time.Now().Add(idleTimeout))
+			count := len(batch) / 2
 			if _, err := batch.WriteTo(c); err != nil {
 				fail(err)
 				return
+			}
+			for i := range count {
+				pending[i].release()
+				pending[i] = nil
 			}
 		}
 	})

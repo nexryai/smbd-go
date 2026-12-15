@@ -103,6 +103,7 @@ func header() []byte { return make([]byte, wire.HeaderSize) }
 // session that must seal it before it is sent.
 type reply struct {
 	msg     []byte
+	bulk    *ioBuffer // single READ only; owned until WriteTo completes
 	seal    transformCipher
 	session uint64
 }
@@ -111,7 +112,7 @@ func (r reply) frame() ([]byte, error) {
 	if r.seal == nil {
 		return r.msg, nil
 	}
-	return r.seal.seal(r.msg, r.session)
+	return r.seal.sealInto(r.msg, r.session, r.bulk)
 }
 
 // process handles one frame and returns the response frame.
@@ -151,14 +152,16 @@ func (s *session) handle(frame []byte) (reply, error) {
 			return reply{}, err
 		}
 	}
-	out, err := s.processMessages(frame, encrypted)
-	if err != nil || !encrypted {
-		return reply{msg: out}, err
+	var r reply
+	if encrypted {
+		r.seal, r.session = crypto.enc, sessionID
 	}
-	return reply{msg: out, seal: crypto.enc, session: sessionID}, nil
+	var err error
+	r.msg, err = s.processMessages(frame, encrypted, &r)
+	return r, err
 }
 
-func (s *session) processMessages(frame []byte, encrypted bool) ([]byte, error) {
+func (s *session) processMessages(frame []byte, encrypted bool, single *reply) ([]byte, error) {
 	var out []byte
 	var previous wire.Header
 	var lastID [16]byte
@@ -177,6 +180,7 @@ func (s *session) processMessages(frame []byte, encrypted bool) ([]byte, error) 
 				return nil, errors.New("invalid compound offset")
 			}
 			msg = frame[:next]
+			single = nil // compound replies are assembled separately
 		}
 		// Encrypted messages are authenticated by the cipher and unsigned.
 		if s.signer != nil && !encrypted {
@@ -222,7 +226,7 @@ func (s *session) processMessages(frame []byte, encrypted bool) ([]byte, error) 
 			slog.Warn("unencrypted request refused", "remote", s.remote, "command", h.Command)
 			err = nt(wire.StatusAccessDenied)
 		default:
-			reply, err = s.dispatch(&h, msg, &lastID)
+			reply, err = s.dispatch(&h, msg, &lastID, single)
 		}
 		h.Status = status(err)
 		if debugLog {
@@ -340,7 +344,7 @@ func supportsAlgorithm(data []byte, offset int, algorithm uint16) bool {
 	}
 	return false
 }
-func (s *session) dispatch(h *wire.Header, msg []byte, lastID *[16]byte) ([]byte, error) {
+func (s *session) dispatch(h *wire.Header, msg []byte, lastID *[16]byte, single *reply) ([]byte, error) {
 	switch h.Command {
 	case wire.CmdNegotiate:
 		var req wire.NegotiateRequest
@@ -519,7 +523,7 @@ func (s *session) dispatch(h *wire.Header, msg []byte, lastID *[16]byte) ([]byte
 		le.PutUint16(info[22:], s.dialect)
 		return wire.IoctlResponseAppend(header(), r.CtlCode, r.FileId, nil, info, le.Uint32(msg[112:])), nil
 	default:
-		return s.fileCommand(h, msg, *lastID)
+		return s.fileCommand(h, msg, *lastID, single)
 	}
 }
 

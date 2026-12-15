@@ -83,6 +83,7 @@ func TestBulkRoundTrip(t *testing.T) {
 				if h.Command == wire.CmdRead && !bytes.Equal(out[80:], data) {
 					t.Fatalf("cipher %d: corrupted %d-byte read", id, n)
 				}
+				r.bulk.release()
 			}
 		}
 	}

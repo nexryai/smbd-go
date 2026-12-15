@@ -69,7 +69,18 @@ func chooseCipher(ctx []byte) uint16 {
 // direction's key. Open consumes the frame and may decrypt in place.
 type transformCipher interface {
 	seal(msg []byte, session uint64) ([]byte, error)
+	sealInto(msg []byte, session uint64, bulk *ioBuffer) ([]byte, error)
 	open(frame []byte) ([]byte, error)
+}
+
+// A bulk READ is already positioned immediately after the transform
+// header, so both GCM and CCM can encrypt with exact overlap.
+func transformBuffer(n int, bulk *ioBuffer) []byte {
+	if bulk == nil {
+		return make([]byte, transformHeaderSize+n, transformHeaderSize+n+16)
+	}
+	clear(bulk.data[:transformHeaderSize])
+	return bulk.data[:transformHeaderSize+n]
 }
 
 type sessionCrypto struct {
@@ -158,15 +169,19 @@ func newTransformCipher(id uint16, key []byte) (transformCipher, error) {
 type gcmCipher struct{ aead cipher.AEAD }
 
 func (g gcmCipher) seal(msg []byte, session uint64) ([]byte, error) {
+	return g.sealInto(msg, session, nil)
+}
+
+func (g gcmCipher) sealInto(msg []byte, session uint64, bulk *ioBuffer) ([]byte, error) {
 	var nonce [12]byte
 	if _, err := rand.Read(nonce[:]); err != nil {
 		return nil, err
 	}
-	return g.sealNonce(msg, session, nonce), nil
+	return g.sealNonce(msg, session, nonce, bulk), nil
 }
 
-func (g gcmCipher) sealNonce(msg []byte, session uint64, nonce [12]byte) []byte {
-	out := make([]byte, transformHeaderSize, transformHeaderSize+len(msg)+g.aead.Overhead())
+func (g gcmCipher) sealNonce(msg []byte, session uint64, nonce [12]byte, bulk *ioBuffer) []byte {
+	out := transformBuffer(len(msg), bulk)
 	copy(out, "\xfdSMB")
 	copy(out[20:], nonce[:])
 	le.PutUint32(out[36:], uint32(len(msg)))

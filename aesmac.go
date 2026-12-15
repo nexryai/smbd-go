@@ -178,7 +178,11 @@ func (c *ccmCipher) ctr(nonce, dst, src []byte) {
 }
 
 func (c *ccmCipher) seal(msg []byte, session uint64) ([]byte, error) {
-	out := make([]byte, transformHeaderSize+len(msg))
+	return c.sealInto(msg, session, nil)
+}
+
+func (c *ccmCipher) sealInto(msg []byte, session uint64, bulk *ioBuffer) ([]byte, error) {
+	out := transformBuffer(len(msg), bulk)
 	if _, err := rand.Read(out[20 : 20+ccmNonceSize]); err != nil {
 		return nil, err
 	}

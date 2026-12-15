@@ -105,7 +105,7 @@ func TestEncryptionVectors(t *testing.T) {
 				t.Fatalf("decrypted response %x, %v", plain, err)
 			}
 			if v.responseNonce != "" {
-				sealed := c.enc.(gcmCipher).sealNonce(unhex(t, v.responsePlain), le.Uint64(unhex(t, v.response)[44:]), [12]byte(unhex(t, v.responseNonce)))
+				sealed := c.enc.(gcmCipher).sealNonce(unhex(t, v.responsePlain), le.Uint64(unhex(t, v.response)[44:]), [12]byte(unhex(t, v.responseNonce)), nil)
 				if !bytes.Equal(sealed, unhex(t, v.response)) {
 					t.Fatalf("sealed response\n%x\nwant\n%x", sealed, unhex(t, v.response))
 				}

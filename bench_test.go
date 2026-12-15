@@ -120,6 +120,7 @@ func (b *benchSession) run(tb *testing.B, req []byte, size int) {
 		if _, err := r.frame(); err != nil {
 			tb.Fatal(err)
 		}
+		r.bulk.release()
 	}
 }
 

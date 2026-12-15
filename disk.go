@@ -254,7 +254,7 @@ func (f *handle) rename(root *os.Root, to string, replace bool) error {
 	return renameNoReplace(int(src.Fd()), path.Base(f.name), int(dst.Fd()), path.Base(to))
 }
 
-func (s *session) fileCommand(h *wire.Header, msg []byte, previous [16]byte) ([]byte, error) {
+func (s *session) fileCommand(h *wire.Header, msg []byte, previous [16]byte, single *reply) ([]byte, error) {
 	var off int
 	switch h.Command {
 	case wire.CmdClose, wire.CmdFlush, wire.CmdQueryDirectory:
@@ -305,7 +305,18 @@ func (s *session) fileCommand(h *wire.Header, msg []byte, previous [16]byte) ([]
 		if r.Parse(msg) != nil || r.Length > maxIO {
 			return nil, nt(wire.StatusInvalidParameter)
 		}
-		reply := wire.ReadResponseAlloc(header(), int(r.Length))
+		var reply []byte
+		if single == nil || r.Length < 32<<10 {
+			reply = wire.ReadResponseAlloc(header(), int(r.Length))
+		} else {
+			// Only initialize the fixed part; ReadAt fills the payload and
+			// ReadResponseSetCount excludes any unread tail.
+			single.bulk = getBuffer(transformHeaderSize + 80 + int(r.Length))
+			dst := single.bulk.data[transformHeaderSize:]
+			clear(dst[:wire.HeaderSize])
+			reply = wire.ReadResponseAlloc(dst[:wire.HeaderSize], 0)
+			reply = reply[:80+int(r.Length)]
+		}
 		n, err := f.f.ReadAt(reply[80:], int64(r.Offset))
 		if n > 0 && errors.Is(err, io.EOF) {
 			err = nil
