@@ -50,6 +50,44 @@ func writeFrame(w io.Writer, msg []byte) error {
 	return err
 }
 
+func TestBulkRoundTrip(t *testing.T) {
+	for _, id := range []uint16{0, cipherAES128GCM, cipherAES256GCM, cipherAES128CCM} {
+		b := newBenchSession(t, id)
+		for _, n := range []int{65536, 65537, 1 << 20, maxIO} {
+			data := make([]byte, n)
+			rand.Read(data)
+			for _, req := range [][]byte{b.writeRequest(data, 0), b.readRequest(n, 0)} {
+				buf := getBuffer(len(req))
+				copy(buf.data[:len(req)], req)
+				r, err := b.s.handle(buf.data[:len(req)])
+				buf.release()
+				if err != nil {
+					t.Fatal(err)
+				}
+				out, err := r.frame()
+				if err != nil {
+					t.Fatal(err)
+				}
+				if id != 0 {
+					out, err = b.s.crypto.enc.open(out)
+					if err != nil {
+						t.Fatal(err)
+					}
+				} else if ok, err := b.signer.Verify(out); err != nil || !ok {
+					t.Fatal("bad signature")
+				}
+				var h wire.Header
+				if h.Parse(out) != nil || h.Status != 0 || len(out) < 72 || int(le.Uint32(out[68:])) != n {
+					t.Fatalf("cipher %d, size %d: invalid response %#x", id, n, h.Status)
+				}
+				if h.Command == wire.CmdRead && !bytes.Equal(out[80:], data) {
+					t.Fatalf("cipher %d: corrupted %d-byte read", id, n)
+				}
+			}
+		}
+	}
+}
+
 // The pipeline answers frames in order, seals with the reply's cipher,
 // handles frames up to the maximum size, and rejects oversized frames.
 func TestPipeline(t *testing.T) {

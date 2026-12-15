@@ -198,10 +198,11 @@ func (c *ccmCipher) open(frame []byte) ([]byte, error) {
 		return nil, err
 	}
 	nonce := frame[20 : 20+ccmNonceSize]
-	plain := make([]byte, len(frame)-transformHeaderSize)
-	c.ctr(nonce, plain, frame[transformHeaderSize:])
+	plain := frame[transformHeaderSize:]
+	c.ctr(nonce, plain, plain)
 	tag := c.tag(nonce, frame[20:transformHeaderSize], plain)
 	if subtle.ConstantTimeCompare(tag[:], frame[4:20]) != 1 {
+		clear(plain)
 		return nil, errors.New("AES-CCM authentication failed")
 	}
 	return plain, nil

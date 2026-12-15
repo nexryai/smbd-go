@@ -10,7 +10,7 @@ import (
 )
 
 // benchSession is an authenticated session with one open file, driven
-// through session.process like the connection loop does.
+// through the same handler and sealer as the connection loop.
 type benchSession struct {
 	s         *session
 	signer    *cmacSigner
@@ -91,19 +91,36 @@ func (b *benchSession) writeRequest(data []byte, off uint64) []byte {
 	return b.request(wire.CmdWrite, append(body, data...))
 }
 
-func (b *benchSession) do(tb testing.TB, req []byte) []byte {
+func (b *benchSession) run(tb *testing.B, req []byte, size int) {
+	// Validate a complete round trip outside the timed server loop.
 	out, err := b.s.process(append([]byte(nil), req...))
 	if err != nil {
 		tb.Fatal(err)
 	}
 	if b.clientEnc != nil {
-		return out
+		out, err = b.s.crypto.enc.open(out)
+		if err != nil {
+			tb.Fatal(err)
+		}
 	}
 	var h wire.Header
-	if h.Parse(out); h.Status != 0 {
-		tb.Fatalf("status %#x", h.Status)
+	if h.Parse(out) != nil || h.Status != 0 || len(out) < 72 || int(le.Uint32(out[68:])) != size {
+		tb.Fatalf("invalid I/O response, status %#x", h.Status)
 	}
-	return out
+	tb.SetBytes(int64(size))
+	for tb.Loop() {
+		buf := getBuffer(len(req))
+		frame := buf.data[:len(req)]
+		copy(frame, req)
+		r, err := b.s.handle(frame)
+		buf.release()
+		if err != nil {
+			tb.Fatal(err)
+		}
+		if _, err := r.frame(); err != nil {
+			tb.Fatal(err)
+		}
+	}
 }
 
 func BenchmarkIO(b *testing.B) {
@@ -116,20 +133,14 @@ func BenchmarkIO(b *testing.B) {
 			b.Run("read/"+name, func(b *testing.B) {
 				bs := newBenchSession(b, c.cipher)
 				req := bs.readRequest(size, 0)
-				b.SetBytes(int64(size))
-				for b.Loop() {
-					bs.do(b, req)
-				}
+				bs.run(b, req, size)
 			})
 			b.Run("write/"+name, func(b *testing.B) {
 				bs := newBenchSession(b, c.cipher)
 				data := make([]byte, size)
 				rand.Read(data)
 				req := bs.writeRequest(data, 0)
-				b.SetBytes(int64(size))
-				for b.Loop() {
-					bs.do(b, req)
-				}
+				bs.run(b, req, size)
 			})
 		}
 	}

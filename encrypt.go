@@ -66,7 +66,7 @@ func chooseCipher(ctx []byte) uint16 {
 }
 
 // transformCipher seals and opens SMB2 TRANSFORM_HEADER messages with one
-// direction's key.
+// direction's key. Open consumes the frame and may decrypt in place.
 type transformCipher interface {
 	seal(msg []byte, session uint64) ([]byte, error)
 	open(frame []byte) ([]byte, error)
@@ -181,10 +181,7 @@ func (g gcmCipher) open(frame []byte) ([]byte, error) {
 	if _, err := transformSession(frame); err != nil {
 		return nil, err
 	}
-	n := len(frame) - transformHeaderSize
-	data := make([]byte, n, n+16)
-	copy(data, frame[transformHeaderSize:])
-	data = append(data, frame[4:20]...)
+	data := append(frame[transformHeaderSize:], frame[4:20]...)
 	plain, err := g.aead.Open(data[:0], frame[20:32], data, frame[20:transformHeaderSize])
 	if err != nil {
 		return nil, errors.New("AES-GCM authentication failed")

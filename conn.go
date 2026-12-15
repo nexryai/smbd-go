@@ -5,12 +5,40 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"math/bits"
 	"net"
 	"sync"
 	"time"
 
 	"github.com/sonroyaalmerol/go-smb-server/smb/transport"
 )
+
+// Pool bulk transfers in power-of-two size classes. The extra space fits
+// the SMB and transform headers and the tag appended by Go's GCM API.
+type ioBuffer struct {
+	data []byte
+	pool *sync.Pool
+}
+
+var bulkPools [8]sync.Pool // 64 KiB through 8 MiB, plus header room
+
+func getBuffer(n int) *ioBuffer {
+	if n < 32<<10 || n > maxIO+512 {
+		return &ioBuffer{data: make([]byte, n+16)}
+	}
+	class := max(16, bits.Len(uint(n-512-1)))
+	p := &bulkPools[class-16]
+	if buf, ok := p.Get().(*ioBuffer); ok {
+		return buf
+	}
+	return &ioBuffer{data: make([]byte, (1<<class)+512+16), pool: p}
+}
+
+func (b *ioBuffer) release() {
+	if b != nil && b.pool != nil {
+		b.pool.Put(b)
+	}
+}
 
 const (
 	idleTimeout = 5 * time.Minute
@@ -28,7 +56,7 @@ const (
 // order, and a writer that seals encrypted responses and sends queued
 // responses together with writev.
 func pipeline(c net.Conn, handle func([]byte) (reply, error)) error {
-	requests := make(chan []byte, readAhead)
+	requests := make(chan *ioBuffer, readAhead)
 	replies := make(chan reply, writeQueue)
 	done := make(chan struct{})
 	var once sync.Once
@@ -100,7 +128,8 @@ dispatch:
 			break dispatch
 		default:
 		}
-		r, err := handle(frame)
+		r, err := handle(frame.data)
+		frame.release()
 		if err != nil {
 			fail(err)
 			break
@@ -118,9 +147,9 @@ dispatch:
 	return first
 }
 
-// readFrame reads one direct TCP transport frame into a new buffer, which
-// the handler owns.
-func readFrame(r *bufio.Reader) ([]byte, error) {
+// readFrame owns the buffer until the ordered handler finishes. Responses
+// and session state must not retain slices of the request.
+func readFrame(r *bufio.Reader) (*ioBuffer, error) {
 	hdr, err := r.Peek(transport.HeaderLen)
 	if err != nil {
 		if err == io.EOF && len(hdr) != 0 {
@@ -132,6 +161,7 @@ func readFrame(r *bufio.Reader) ([]byte, error) {
 	if n > maxFrame {
 		return nil, fmt.Errorf("frame of %d bytes exceeds %d", n, maxFrame)
 	}
-	frame := make([]byte, n, n+16) // room for the GCM tag
-	return transport.ReadFrame(r, &frame)
+	frame := getBuffer(n)
+	_, err = transport.ReadFrame(r, &frame.data)
+	return frame, err
 }
