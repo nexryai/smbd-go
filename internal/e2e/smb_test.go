@@ -851,12 +851,12 @@ func testLargeFile(c *tc) {
 	if n != size {
 		c.Fatalf("wrote %d of %d bytes", n, size)
 	}
-	c.Logf("wrote %d MiB in %v (%.1f MiB/s)", size>>20, elapsed.Round(time.Millisecond), float64(size)/(1<<20)/elapsed.Seconds())
+	c.Logf("NOTICE: wrote %d MiB in %v (%.1f MiB/s)", size>>20, elapsed.Round(time.Millisecond), float64(size)/(1<<20)/elapsed.Seconds())
 	c.expectBacking(c.remote("large.bin"), sum, size)
 	start = time.Now()
 	c.expectClient(c.local("large.bin"), sum, size)
 	elapsed = time.Since(start)
-	c.Logf("read %d MiB in %v (%.1f MiB/s)", size>>20, elapsed.Round(time.Millisecond), float64(size)/(1<<20)/elapsed.Seconds())
+	c.Logf("NOTICE: read %d MiB in %v (%.1f MiB/s)", size>>20, elapsed.Round(time.Millisecond), float64(size)/(1<<20)/elapsed.Seconds())
 
 	// Moving a large file is a metadata operation; spot-check ranges after.
 	c.ok(os.Mkdir(c.local("moved"), 0700))
