@@ -8,6 +8,8 @@ import (
 	"errors"
 	"sync"
 
+	"github.com/sonroyaalmerol/go-smb-server/smb/encryption"
+	"github.com/sonroyaalmerol/go-smb-server/smb/signing"
 	"github.com/sonroyaalmerol/go-smb-server/smb/wire"
 )
 
@@ -16,7 +18,6 @@ import (
 // block at a time through cipher.Block. state holds the chaining value.
 type cbcMAC struct {
 	block cipher.Block
-	buf   []byte
 }
 
 var macBuffers = sync.Pool{New: func() any { b := make([]byte, 16<<10); return &b }}
@@ -29,11 +30,15 @@ func (m cbcMAC) update(state *[16]byte, src []byte) {
 	bp := macBuffers.Get().(*[]byte)
 	defer macBuffers.Put(bp)
 	scratch := *bp
+	// CryptBlocks retains the chaining value across calls.
+	mode := cipher.NewCBCEncrypter(m.block, state[:])
 	for len(src) > 0 {
 		n := min(len(src), len(scratch))
-		cipher.NewCBCEncrypter(m.block, state[:]).CryptBlocks(scratch[:n], src[:n])
-		copy(state[:], scratch[n-16:n])
+		mode.CryptBlocks(scratch[:n], src[:n])
 		src = src[n:]
+		if len(src) == 0 {
+			copy(state[:], scratch[n-16:n])
+		}
 	}
 }
 
@@ -44,6 +49,7 @@ func (m cbcMAC) block1(state *[16]byte, b *[16]byte) {
 
 // cmacSigner implements AES-128-CMAC (RFC 4493) SMB2 signing.
 type cmacSigner struct {
+	small  *signing.Signer
 	mac    cbcMAC
 	k1, k2 [16]byte
 }
@@ -53,7 +59,11 @@ func newCMACSigner(key []byte) (*cmacSigner, error) {
 	if err != nil {
 		return nil, err
 	}
-	s := &cmacSigner{mac: cbcMAC{block: block}}
+	small, err := signing.NewSigner(key, signing.AlgoAESCMAC)
+	if err != nil {
+		return nil, err
+	}
+	s := &cmacSigner{mac: cbcMAC{block: block}, small: small}
 	var l [16]byte
 	block.Encrypt(l[:], l[:])
 	s.k1 = cmacDouble(l)
@@ -97,8 +107,9 @@ func (s *cmacSigner) sum(msg []byte) [16]byte {
 
 // Sign writes the signature of msg into its header.
 func (s *cmacSigner) Sign(msg []byte) error {
-	if len(msg) < wire.HeaderSize {
-		return errors.New("signing: message shorter than header")
+	// Small control packets don't justify setting up a CBC encrypter.
+	if len(msg) <= 256 {
+		return s.small.Sign(msg)
 	}
 	clear(msg[48:64])
 	sig := s.sum(msg)
@@ -124,6 +135,7 @@ func (s *cmacSigner) Verify(msg []byte) (bool, error) {
 // (RFC 3610 with L=4, M=16), using the standard library's CTR and CBC
 // modes.
 type ccmCipher struct {
+	small *encryption.AESCCM
 	block cipher.Block
 	mac   cbcMAC
 }
@@ -133,7 +145,11 @@ func newCCM(key []byte) (*ccmCipher, error) {
 	if err != nil {
 		return nil, err
 	}
-	return &ccmCipher{block: block, mac: cbcMAC{block: block}}, nil
+	small, err := encryption.NewAESCCM(key)
+	if err != nil {
+		return nil, err
+	}
+	return &ccmCipher{block: block, mac: cbcMAC{block: block}, small: small}, nil
 }
 
 const ccmNonceSize = 11
@@ -182,6 +198,9 @@ func (c *ccmCipher) seal(msg []byte, session uint64) ([]byte, error) {
 }
 
 func (c *ccmCipher) sealInto(msg []byte, session uint64, bulk *ioBuffer) ([]byte, error) {
+	if len(msg) <= 256 {
+		return c.small.Seal(msg, session)
+	}
 	out := transformBuffer(len(msg), bulk)
 	if _, err := rand.Read(out[20 : 20+ccmNonceSize]); err != nil {
 		return nil, err
@@ -200,6 +219,9 @@ func (c *ccmCipher) sealInto(msg []byte, session uint64, bulk *ioBuffer) ([]byte
 func (c *ccmCipher) open(frame []byte) ([]byte, error) {
 	if _, err := transformSession(frame); err != nil {
 		return nil, err
+	}
+	if len(frame) <= transformHeaderSize+256 {
+		return c.small.Open(frame)
 	}
 	nonce := frame[20 : 20+ccmNonceSize]
 	plain := frame[transformHeaderSize:]
