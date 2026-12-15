@@ -306,7 +306,7 @@ func (s *session) fileCommand(h *wire.Header, msg []byte, previous [16]byte, sin
 			return nil, nt(wire.StatusInvalidParameter)
 		}
 		var reply []byte
-		if single == nil || r.Length < 32<<10 {
+		if single == nil || r.Length < minBulk {
 			reply = wire.ReadResponseAlloc(header(), int(r.Length))
 		} else {
 			// Only initialize the fixed part; ReadAt fills the payload and

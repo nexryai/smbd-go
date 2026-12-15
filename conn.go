@@ -20,14 +20,16 @@ type ioBuffer struct {
 	pool *sync.Pool
 }
 
-var bulkPools [8]sync.Pool // 64 KiB through 8 MiB, plus header room
+const minBulk = 1 << 10
+
+var bulkPools [14]sync.Pool // 1 KiB through 8 MiB, plus header room
 
 func getBuffer(n int) *ioBuffer {
-	if n < 32<<10 || n > maxIO+512 {
+	if n < minBulk || n > maxIO+512 {
 		return &ioBuffer{data: make([]byte, n+16)}
 	}
-	class := max(16, bits.Len(uint(n-512-1)))
-	p := &bulkPools[class-16]
+	class := max(10, bits.Len(uint(n-512-1)))
+	p := &bulkPools[class-10]
 	if buf, ok := p.Get().(*ioBuffer); ok {
 		buf.data = buf.data[:cap(buf.data)]
 		return buf

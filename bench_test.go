@@ -5,8 +5,10 @@ import (
 	"fmt"
 	"os"
 	"testing"
+	"time"
 
 	"github.com/sonroyaalmerol/go-smb-server/smb/wire"
+	"golang.org/x/sys/unix"
 )
 
 // benchSession is an authenticated session with one open file, driven
@@ -91,6 +93,16 @@ func (b *benchSession) writeRequest(data []byte, off uint64) []byte {
 	return b.request(wire.CmdWrite, append(body, data...))
 }
 
+// Count user and kernel CPU time across all threads, including GC, so
+// increasing parallelism alone cannot improve the efficiency metric.
+func processCPU(tb *testing.B) time.Duration {
+	var usage unix.Rusage
+	if err := unix.Getrusage(unix.RUSAGE_SELF, &usage); err != nil {
+		tb.Fatal(err)
+	}
+	return time.Duration(usage.Utime.Nano() + usage.Stime.Nano())
+}
+
 func (b *benchSession) run(tb *testing.B, req []byte, size int) {
 	// Validate a complete round trip outside the timed server loop.
 	out, err := b.s.process(append([]byte(nil), req...))
@@ -108,6 +120,7 @@ func (b *benchSession) run(tb *testing.B, req []byte, size int) {
 		tb.Fatalf("invalid I/O response, status %#x", h.Status)
 	}
 	tb.SetBytes(int64(size))
+	start := processCPU(tb)
 	for tb.Loop() {
 		buf := getBuffer(len(req))
 		frame := buf.data[:len(req)]
@@ -122,6 +135,8 @@ func (b *benchSession) run(tb *testing.B, req []byte, size int) {
 		}
 		r.bulk.release()
 	}
+	cpu := processCPU(tb) - start
+	tb.ReportMetric(float64(cpu)/float64(time.Millisecond)*(1<<20)/(float64(tb.N)*float64(size)), "cpu-ms/MiB")
 }
 
 func BenchmarkIO(b *testing.B) {
@@ -129,7 +144,7 @@ func BenchmarkIO(b *testing.B) {
 		name   string
 		cipher uint16
 	}{{"signed", 0}, {"AES-128-GCM", cipherAES128GCM}, {"AES-256-GCM", cipherAES256GCM}, {"AES-128-CCM", cipherAES128CCM}} {
-		for _, size := range []int{64 << 10, 1 << 20, maxIO} {
+		for _, size := range []int{4 << 10, 16 << 10, 64 << 10, 1 << 20, maxIO} {
 			name := fmt.Sprintf("%s/%dKiB", c.name, size>>10)
 			b.Run("read/"+name, func(b *testing.B) {
 				bs := newBenchSession(b, c.cipher)

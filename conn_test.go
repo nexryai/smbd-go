@@ -53,7 +53,7 @@ func writeFrame(w io.Writer, msg []byte) error {
 func TestBulkRoundTrip(t *testing.T) {
 	for _, id := range []uint16{0, cipherAES128GCM, cipherAES256GCM, cipherAES128CCM} {
 		b := newBenchSession(t, id)
-		for _, n := range []int{65536, 65537, 1 << 20, maxIO} {
+		for _, n := range []int{1024, 4096, 16384, 65536, 65537, 1 << 20, maxIO} {
 			data := make([]byte, n)
 			rand.Read(data)
 			for _, req := range [][]byte{b.writeRequest(data, 0), b.readRequest(n, 0)} {
