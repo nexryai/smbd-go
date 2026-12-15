@@ -26,7 +26,15 @@ import (
 
 var le = binary.LittleEndian
 
-const maxIO = 65536
+// With SMB2_GLOBAL_CAP_LARGE_MTU a READ or WRITE may carry up to maxIO
+// bytes, charged one credit per 64 KiB. ksmbd defaults to 4 MiB
+// (SMB3_DEFAULT_IOSIZE) and allows 8 MiB (SMB3_MAX_IOSIZE); Samba uses
+// 8 MiB. Other responses are limited to maxTransact (SMB3_DEFAULT_TRANS_SIZE).
+const (
+	maxIO       = 8 << 20
+	maxTransact = 1 << 20
+	maxCredits  = 8192 // SMB2_MAX_CREDITS
+)
 const securityMode = wire.SigningEnabled | wire.SigningRequired
 
 type session struct {
@@ -38,7 +46,8 @@ type session struct {
 	remote         string
 	negotiatedHash [64]byte
 	signingContext bool
-	capabilities   uint32         // server capabilities sent for SMB 3.0.x
+	capabilities   uint32         // server capabilities in NEGOTIATE
+	credits        int            // credits the client holds
 	cipherID       uint16         // SMB 3.1.1 cipher, 0 if none
 	crypto         *sessionCrypto // set when the session encrypts
 	encryptData    bool           // Session.EncryptData
@@ -90,14 +99,40 @@ func status(err error) uint32 {
 }
 func header() []byte { return make([]byte, wire.HeaderSize) }
 
+// reply is a response frame and, for an encrypted request, the cipher and
+// session that must seal it before it is sent.
+type reply struct {
+	msg     []byte
+	seal    transformCipher
+	session uint64
+}
+
+func (r reply) frame() ([]byte, error) {
+	if r.seal == nil {
+		return r.msg, nil
+	}
+	return r.seal.seal(r.msg, r.session)
+}
+
+// process handles one frame and returns the response frame.
 func (s *session) process(frame []byte) ([]byte, error) {
+	r, err := s.handle(frame)
+	if err != nil {
+		return nil, err
+	}
+	return r.frame()
+}
+
+// handle processes one frame. Sealing an encrypted response is left to the
+// caller so that it can run on another goroutine.
+func (s *session) handle(frame []byte) (reply, error) {
 	// A legacy multi-protocol probe only invites a second, SMB2-format
 	// negotiation. No SMB1 session or file commands are accepted.
 	if s.dialect == 0 && len(frame) >= 35 && bytes.Equal(frame[:5], []byte("\xffSMBr")) && bytes.Contains(frame[35:], []byte("SMB 2.???\x00")) {
 		h := wire.NewHeader(wire.CmdNegotiate)
 		h.Flags = wire.FlagServerToRedir
 		h.Credit = 1
-		return s.negotiateResponse(wire.DialectWildcard, h.Append(nil)), nil
+		return reply{msg: s.negotiateResponse(wire.DialectWildcard, h.Append(nil))}, nil
 	}
 	// Requests arrive in a TRANSFORM_HEADER once the session has keys
 	// (smb3_decrypt_req). The whole compound is answered in one transform
@@ -107,20 +142,20 @@ func (s *session) process(frame []byte) ([]byte, error) {
 	if encrypted {
 		id, err := transformSession(frame)
 		if err != nil {
-			return nil, err
+			return reply{}, err
 		}
 		if crypto == nil || id != sessionID {
-			return nil, errors.New("encrypted request without session keys")
+			return reply{}, errors.New("encrypted request without session keys")
 		}
 		if frame, err = crypto.dec.open(frame); err != nil {
-			return nil, err
+			return reply{}, err
 		}
 	}
 	out, err := s.processMessages(frame, encrypted)
 	if err != nil || !encrypted {
-		return out, err
+		return reply{msg: out}, err
 	}
-	return crypto.enc.seal(out, sessionID)
+	return reply{msg: out, seal: crypto.enc, session: sessionID}, nil
 }
 
 func (s *session) processMessages(frame []byte, encrypted bool) ([]byte, error) {
@@ -162,9 +197,21 @@ func (s *session) processMessages(frame []byte, encrypted bool) ([]byte, error) 
 		} else {
 			lastID = [16]byte{}
 		}
-		slog.Debug("SMB request", "remote", s.remote, "command", h.Command, "message_id", h.MessageId, "session_id", h.SessionId, "tree_id", h.TreeId, "dialect", s.dialect, "encrypted", encrypted)
+		if debugLog {
+			slog.Debug("SMB request", "remote", s.remote, "command", h.Command, "message_id", h.MessageId, "session_id", h.SessionId, "tree_id", h.TreeId, "dialect", s.dialect, "encrypted", encrypted)
+		}
 		var reply []byte
 		var err error
+		charge := max(1, int(h.CreditCharge))
+		if charge > max(1, s.credits) {
+			return nil, errors.New("insufficient SMB credits")
+		}
+		if (h.Command == wire.CmdRead || h.Command == wire.CmdWrite) && len(msg) >= 72 {
+			length := uint64(le.Uint32(msg[68:]))
+			if length > uint64(charge)<<16 {
+				return nil, errors.New("insufficient credit charge for I/O")
+			}
+		}
 		switch {
 		// Only error severity stops a related chain; warnings such as
 		// STATUS_BUFFER_OVERFLOW still return data.
@@ -178,12 +225,14 @@ func (s *session) processMessages(frame []byte, encrypted bool) ([]byte, error) 
 			reply, err = s.dispatch(&h, msg, &lastID)
 		}
 		h.Status = status(err)
-		slog.Debug("SMB response", "remote", s.remote, "command", h.Command, "message_id", h.MessageId, "dialect", s.dialect, "status", fmt.Sprintf("%08x", h.Status))
+		if debugLog {
+			slog.Debug("SMB response", "remote", s.remote, "command", h.Command, "message_id", h.MessageId, "dialect", s.dialect, "status", fmt.Sprintf("%08x", h.Status))
+		}
 		if err != nil && len(reply) == 0 {
 			reply = (&wire.ErrorResponse{}).Append(header())
 		}
 		h.Flags = wire.FlagServerToRedir | (h.Flags & wire.FlagRelatedOps)
-		h.Credit = max(1, min(h.Credit, 32))
+		h.Credit = s.grantCredits(&h)
 		h.Signature = [16]byte{}
 		h.NextCommand = 0
 		if next != 0 {
@@ -209,7 +258,14 @@ func (s *session) processMessages(frame []byte, encrypted bool) ([]byte, error) 
 				return nil, err
 			}
 		}
-		out = append(out, reply...)
+		if len(out)+len(reply) > maxFrame {
+			return nil, errors.New("compound response too large")
+		}
+		if index == 0 {
+			out = reply
+		} else {
+			out = append(out, reply...)
+		}
 		if h.Command == wire.CmdLogoff && err == nil {
 			s.signer = nil
 			s.crypto = nil
@@ -226,13 +282,24 @@ func (s *session) processMessages(frame []byte, encrypted bool) ([]byte, error) 
 	}
 }
 
+// grantCredits charges the request and grants credits as ksmbd's
+// smb2_set_rsp_credits does: the client may hold up to maxCredits, and each
+// response grants what was asked for within that limit (one for NEGOTIATE).
+func (s *session) grantCredits(h *wire.Header) uint16 {
+	s.credits = max(1, s.credits) - max(1, int(h.CreditCharge))
+	limit := maxCredits - s.credits
+	if h.Command == wire.CmdNegotiate {
+		limit = 1
+	}
+	granted := min(max(1, int(h.Credit)), limit)
+	s.credits += granted
+	return uint16(granted)
+}
+
 func (s *session) negotiateResponse(dialect uint16, dst []byte) []byte {
 	// GSS InitialContextToken for SPNEGO, offering the NTLMSSP OID.
 	const mechanisms = "\x60\x1c\x06\x06\x2b\x06\x01\x05\x05\x02\xa0\x12\x30\x10\xa0\x0e\x30\x0c\x06\x0a\x2b\x06\x01\x04\x01\x82\x37\x02\x02\x0a"
-	r := wire.NegotiateResponse{ServerGuid: s.guid, SecurityMode: securityMode, DialectRevision: dialect, MaxReadSize: maxIO, MaxWriteSize: maxIO, MaxTransactSize: maxIO, SystemTime: wire.TimeToFiletime(time.Now()), SecurityBuffer: []byte(mechanisms)}
-	if dialect == wire.DialectSMB30 || dialect == wire.DialectSMB302 {
-		r.Capabilities = s.capabilities
-	}
+	r := wire.NegotiateResponse{ServerGuid: s.guid, SecurityMode: securityMode, DialectRevision: dialect, MaxReadSize: maxIO, MaxWriteSize: maxIO, MaxTransactSize: maxTransact, SystemTime: wire.TimeToFiletime(time.Now()), SecurityBuffer: []byte(mechanisms), Capabilities: s.capabilities}
 	if dialect == wire.DialectSMB311 {
 		params := make([]byte, 38)
 		le.PutUint16(params, 1)
@@ -313,9 +380,10 @@ func (s *session) dispatch(h *wire.Header, msg []byte, lastID *[16]byte) ([]byte
 		if best != wire.DialectWildcard {
 			s.dialect = best
 		}
+		s.capabilities = wire.CapLargeMTU
 		// SMB 3.0.x negotiates encryption with SMB2_GLOBAL_CAP_ENCRYPTION.
 		if (best == wire.DialectSMB30 || best == wire.DialectSMB302) && req.Capabilities&wire.CapEncryption != 0 && s.encryption != encryptionOff {
-			s.capabilities = wire.CapEncryption
+			s.capabilities |= wire.CapEncryption
 		}
 		return s.negotiateResponse(best, header()), nil
 	case wire.CmdSessionSetup:
@@ -445,9 +513,7 @@ func (s *session) dispatch(h *wire.Header, msg []byte, lastID *[16]byte) ([]byte
 			return nil, nt(wire.StatusNotSupported)
 		}
 		info := make([]byte, 24)
-		if s.dialect != wire.DialectSMB311 {
-			le.PutUint32(info, s.capabilities)
-		}
+		le.PutUint32(info, s.capabilities)
 		copy(info[4:], s.guid[:])
 		le.PutUint16(info[20:], securityMode)
 		le.PutUint16(info[22:], s.dialect)

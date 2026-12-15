@@ -282,7 +282,7 @@ func (f *handle) enumerate(root *os.Root, msg []byte) ([]byte, error) {
 		}
 		encoded := encodeName(name)
 		size := (fixed + len(encoded) + 7) &^ 7
-		if len(entries)+size > int(min(r.OutputBufferLength, maxIO)) {
+		if len(entries)+size > int(min(r.OutputBufferLength, maxTransact)) {
 			f.pendingName = name
 			break
 		}

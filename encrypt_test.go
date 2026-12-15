@@ -358,6 +358,7 @@ func TestNegotiateOffersEncryption(t *testing.T) {
 			if err != nil {
 				t.Fatal(err)
 			}
+			tc.caps |= wire.CapLargeMTU
 			if s.cipherID != tc.cipher || s.capabilities != tc.caps {
 				t.Fatalf("cipher %#x caps %#x, want %#x %#x", s.cipherID, s.capabilities, tc.cipher, tc.caps)
 			}

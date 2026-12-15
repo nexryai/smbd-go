@@ -74,3 +74,12 @@ func TestFastCryptoMatchesReference(t *testing.T) {
 		}
 	}
 }
+
+func BenchmarkCMAC(b *testing.B) {
+	s, _ := newCMACSigner(make([]byte, 16))
+	msg := make([]byte, 1<<20)
+	b.SetBytes(int64(len(msg)))
+	for b.Loop() {
+		s.sum(msg)
+	}
+}

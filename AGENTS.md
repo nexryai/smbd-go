@@ -18,6 +18,7 @@
 
 | カーネルの参照箇所 | Go 側の対応 |
 |---|---|
+| `smb2ops.c`: `SMB2_GLOBAL_CAP_LARGE_MTU`、`smb2pdu.c`: `smb2_set_rsp_credits`、`smb2misc.c`: `smb2_validate_credit_charge` | 大容量 I/O を交渉し、接続単位でクレジットを管理する。READ・WRITE は 64 KiB ごとに 1 クレジットを必要とする。 |
 | `smb2pdu.c`: `smb2_tree_connect`, `smb2_open` | 認証済みセッション内で共有を選び、ファイルハンドルをそのツリーに関連づける。 |
 | `smb2pdu.c`: `create_smb2_pipe`, `fsctl_pipe_transceive`、`mgmt/user_session.c`: `ksmbd_session_rpc_open` | `IPC$` のパイプをツリーに関連づけ、`srvsvc` の要求を処理する。 |
 | `smb2pdu.c`: `smb3_check_sign_req`, `smb3_set_sign_rsp` | 複合メッセージごとに、8 バイト境界のパディングを含めて署名・検証する。 |

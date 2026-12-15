@@ -29,6 +29,7 @@ func newBenchSession(tb testing.TB, cipherID uint16) *benchSession {
 	if err != nil {
 		tb.Fatal(err)
 	}
+	tb.Cleanup(func() { f.Close() })
 	if err := f.Truncate(64 << 20); err != nil {
 		tb.Fatal(err)
 	}
@@ -37,7 +38,7 @@ func newBenchSession(tb testing.TB, cipherID uint16) *benchSession {
 	signer, _ := newCMACSigner(key)
 	b := &benchSession{signer: signer}
 	b.s = &session{service: &service{shares: []share{{name: "files", root: root}}}, dialect: wire.DialectSMB311,
-		id: 0x77, signer: signer, trees: map[uint32]int{1: 0}, files: map[[16]byte]*handle{}}
+		id: 0x77, credits: maxCredits, signer: signer, trees: map[uint32]int{1: 0}, files: map[[16]byte]*handle{}}
 	rand.Read(b.fid[:])
 	b.s.files[b.fid] = &handle{f: f, root: root, tree: 1, name: "data"}
 	if cipherID != 0 {
@@ -56,7 +57,9 @@ func newBenchSession(tb testing.TB, cipherID uint16) *benchSession {
 
 func (b *benchSession) request(cmd uint16, body []byte) []byte {
 	h := wire.NewHeader(cmd)
-	h.SessionId, h.TreeId, h.MessageId, h.Credit = b.s.id, 1, 1, 1
+	h.SessionId, h.TreeId, h.MessageId = b.s.id, 1, 1
+	h.CreditCharge = uint16((le.Uint32(body[4:]) + 65535) >> 16)
+	h.Credit = h.CreditCharge
 	if b.clientEnc == nil {
 		h.Flags |= wire.FlagSigned
 	}
@@ -108,14 +111,8 @@ func BenchmarkIO(b *testing.B) {
 		name   string
 		cipher uint16
 	}{{"signed", 0}, {"AES-128-GCM", cipherAES128GCM}, {"AES-256-GCM", cipherAES256GCM}, {"AES-128-CCM", cipherAES128CCM}} {
-		for _, size := range []int{64 << 10, maxIO} {
-			if size > maxIO {
-				continue
-			}
+		for _, size := range []int{64 << 10, 1 << 20, maxIO} {
 			name := fmt.Sprintf("%s/%dKiB", c.name, size>>10)
-			if size == 64<<10 && maxIO == 64<<10 && c.name != "signed" {
-				// identical sizes; keep one
-			}
 			b.Run("read/"+name, func(b *testing.B) {
 				bs := newBenchSession(b, c.cipher)
 				req := bs.readRequest(size, 0)

@@ -19,7 +19,6 @@ import (
 	"time"
 
 	"github.com/sonroyaalmerol/go-smb-server/smb/ntlmssp"
-	"github.com/sonroyaalmerol/go-smb-server/smb/transport"
 )
 
 type service struct {
@@ -126,24 +125,14 @@ func main() {
 }
 
 func (s *service) serve(c net.Conn) error {
-	session := session{service: s, remote: c.RemoteAddr().String(), files: make(map[[16]byte]*handle), trees: make(map[uint32]int), auth: ntlmssp.NewServer(s, serverName)()}
+	session := session{service: s, remote: c.RemoteAddr().String(), files: make(map[[16]byte]*handle), trees: make(map[uint32]int), auth: ntlmssp.NewServer(s, serverName)(), credits: 1}
 	defer session.closeFiles(0)
-	fc := transport.NewFramedConn(c)
-	for {
-		c.SetDeadline(time.Now().Add(5 * time.Minute))
-		msg, err := fc.ReadMessage()
-		if err != nil {
-			return err
-		}
-		response, err := session.process(msg)
-		if err != nil {
-			return err
-		}
-		if err := fc.WriteMessage(response); err != nil {
-			return err
-		}
-	}
+	return pipeline(c, session.handle)
 }
+
+// debugLog skips building per-request debug attributes when they would be
+// discarded.
+var debugLog bool
 
 func debugMode() bool {
 	switch strings.ToLower(strings.TrimSpace(os.Getenv("DEBUG_MODE"))) {
@@ -156,6 +145,7 @@ func debugMode() bool {
 
 func setupLogging(debug bool) {
 	level := slog.LevelInfo
+	debugLog = debug
 	if debug {
 		level = slog.LevelDebug
 	}

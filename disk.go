@@ -278,10 +278,12 @@ func (s *session) fileCommand(h *wire.Header, msg []byte, previous [16]byte) ([]
 	if f == nil || f.tree != h.TreeId {
 		return nil, nt(wire.StatusInvalidHandle)
 	}
-	if h.Command == wire.CmdQueryInfo || h.Command == wire.CmdSetInfo {
-		slog.Debug("file operation", "remote", s.remote, "command", h.Command, "path", f.name, "info_type", b[2], "info_class", b[3])
-	} else {
-		slog.Debug("file operation", "remote", s.remote, "command", h.Command, "path", f.name)
+	if debugLog {
+		if h.Command == wire.CmdQueryInfo || h.Command == wire.CmdSetInfo {
+			slog.Debug("file operation", "remote", s.remote, "command", h.Command, "path", f.name, "info_type", b[2], "info_class", b[3])
+		} else {
+			slog.Debug("file operation", "remote", s.remote, "command", h.Command, "path", f.name)
+		}
 	}
 	switch h.Command {
 	case wire.CmdClose:

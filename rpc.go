@@ -99,7 +99,7 @@ func (s *session) pipeCommand(h *wire.Header, msg []byte, lastID *[16]byte) ([]b
 		return wire.ReadResponseAppend(header(), p.read(r.Length)), nil
 	case wire.CmdWrite:
 		var r wire.WriteRequest
-		if r.Parse(msg) != nil || len(r.Data)+len(p.input) > maxIO || len(p.output) != 0 {
+		if r.Parse(msg) != nil || len(r.Data)+len(p.input) > 1<<16 || len(p.output) != 0 {
 			return nil, nt(wire.StatusInvalidParameter)
 		}
 		p.input = append(p.input, r.Data...)
