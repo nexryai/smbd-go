@@ -120,13 +120,29 @@ jobs:
         env:
           GOOS: linux
           GOARCH: amd64
-      - name: Start an Ubuntu VM
+      # Homebrew no longer provides bottles for Intel macOS.
+      - name: Install the official Intel macOS Lima build
+        working-directory: ${{ runner.temp }}
         run: |
-          brew install lima
+          curl --fail --location --retry 3 --output lima.tar.gz \
+            https://github.com/lima-vm/lima/releases/download/v2.3.1/lima-2.3.1-Darwin-x86_64.tar.gz
+          echo '56a2c9f6a78267d333ebd48da3e254898dc5dce81eb16757e8908404de909baf  lima.tar.gz' | shasum -a 256 -c -
+          mkdir lima
+          tar -xzf lima.tar.gz -C lima
+          ./lima/bin/limactl --version
+          echo "$RUNNER_TEMP/lima/bin" >> "$GITHUB_PATH"
+      - name: Start an Ubuntu VM
+        shell: bash
+        run: |
           # Ubuntu 26.04 has systemd 256 or later, so Lima carries SSH and
           # the port forward over AF_VSOCK instead of the virtual network.
           limactl start --tty=false --name=smb --vm-type=vz --plain --cpus=3 --memory=4 \
-            --port-forward '1445:1445,static=true' template:ubuntu-26.04
+            --port-forward '1445:1445,static=true' template:ubuntu-26.04 2>&1 | tee "$RUNNER_TEMP/lima-start.log" || {
+              tail -n 10 "$RUNNER_TEMP/lima-start.log" | sed 's/^/::error::/'
+              exit 1
+            }
+      - name: Configure the Linux server and macOS port forwarding
+        run: |
           limactl copy "$RUNNER_TEMP/linux/smbd-go" "$RUNNER_TEMP/linux/smbd-e2e-backing" smb:/tmp/
           limactl shell --workdir / smb sudo install -m 755 /tmp/smbd-go /tmp/smbd-e2e-backing /usr/local/bin/
           # The daemon runs as the unprivileged Lima user.
